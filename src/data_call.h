@@ -22,6 +22,7 @@ struct data_family {
 struct data_call {
     bool active;
     int channel;
+    char ifname[16];
     struct data_family v4;
     struct data_family v6;
 };

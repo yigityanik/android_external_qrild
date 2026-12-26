@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <linux/if_link.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -19,6 +24,7 @@
 
 #define QMI_WDS 1
 #define QMI_WDA 26
+#define QMI_DPM 47
 
 #define WDS_START_NETWORK 0x0020
 #define WDS_STOP_NETWORK 0x0021
@@ -26,10 +32,20 @@
 #define WDS_GET_CURRENT_SETTINGS 0x002d
 #define WDS_SET_IP_FAMILY 0x004d
 #define WDS_BIND_DATA_PORT 0x0089
+#define WDS_BIND_MUX_DATA_PORT 0x00a2
 #define WDA_SET_DATA_FORMAT 0x0020
+#define DPM_OPEN_PORT 0x0020
 
 #define SIO_PORT_A2_MUX_RMNET0 0x0e04
+#define EP_TYPE_EMBEDDED 4
 #define EP_TYPE_BAM_DMUX 5
+#define IPA_IFACE_ID 1
+#define IPA_BASE_LINK "rmnet_ipa0"
+#define IPA_DEFAULT_TX_PIPE 4
+#define IPA_DEFAULT_RX_PIPE 5
+#define WDA_AGG_QMAP 5
+#define WDA_DL_MAX_DATAGRAMS 1
+#define WDA_DL_MAX_SIZE 2048
 
 #define QMI_REQUEST 0
 #define QMI_RESPONSE 2
@@ -42,6 +58,7 @@ struct msg {
 };
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
 static uint16_t get16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static uint32_t get32(const uint8_t *p) { return get16(p) | (uint32_t)get16(p + 2) << 16; }
 
@@ -186,7 +203,101 @@ fail:
     return -ENODEV;
 }
 
-static int link_set(int channel, bool up)
+static bool has_ipa(void)
+{
+    return if_nametoindex(IPA_BASE_LINK) != 0;
+}
+
+static uint32_t read_sysfs_u32(const char *path, uint32_t fallback)
+{
+    char buf[32] = {0};
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n;
+
+    if (fd < 0)
+        return fallback;
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+        return fallback;
+    return (uint32_t)strtoul(buf, NULL, 0);
+}
+
+static struct rtattr *nl_attr(struct nlmsghdr *h, int type, const void *val, size_t len)
+{
+    struct rtattr *a = (struct rtattr *)((char *)h + NLMSG_ALIGN(h->nlmsg_len));
+
+    a->rta_type = type;
+    a->rta_len = RTA_LENGTH(len);
+    if (val && len)
+        memcpy(RTA_DATA(a), val, len);
+    h->nlmsg_len = NLMSG_ALIGN(h->nlmsg_len) + RTA_ALIGN(a->rta_len);
+    return a;
+}
+
+static int nl_talk(struct nlmsghdr *h)
+{
+    char buf[4096] __attribute__((aligned(8)));
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    ssize_t r;
+
+    if (fd < 0)
+        return -errno;
+    h->nlmsg_flags |= NLM_F_REQUEST | NLM_F_ACK;
+    if (send(fd, h, h->nlmsg_len, 0) < 0) {
+        int err = -errno;
+        close(fd);
+        return err;
+    }
+    r = recv(fd, buf, sizeof(buf), 0);
+    close(fd);
+    return r > 0 ? ((struct nlmsgerr *)NLMSG_DATA((struct nlmsghdr *)buf))->error : -EIO;
+}
+
+static void rmnet_link_del(const char *name)
+{
+    char b[128] __attribute__((aligned(8))) = {0};
+    struct nlmsghdr *h = (void *)b;
+    unsigned int idx = if_nametoindex(name);
+
+    if (!idx)
+        return;
+    h->nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
+    h->nlmsg_type = RTM_DELLINK;
+    ((struct ifinfomsg *)NLMSG_DATA(h))->ifi_index = idx;
+    nl_talk(h);
+}
+
+static int rmnet_link_add(const char *name, uint16_t mux)
+{
+    char b[512] __attribute__((aligned(8))) = {0};
+    struct nlmsghdr *h = (void *)b;
+    uint32_t base = if_nametoindex(IPA_BASE_LINK);
+    struct ifla_rmnet_flags flags = {
+        RMNET_FLAGS_INGRESS_DEAGGREGATION,
+        RMNET_FLAGS_INGRESS_DEAGGREGATION,
+    };
+    struct rtattr *info, *data;
+
+    if (!base)
+        return -ENODEV;
+    rmnet_link_del(name);
+    h->nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
+    h->nlmsg_type = RTM_NEWLINK;
+    h->nlmsg_flags = NLM_F_CREATE | NLM_F_EXCL;
+    nl_attr(h, IFLA_LINK, &base, 4);
+    nl_attr(h, IFLA_IFNAME, name, strlen(name) + 1);
+    info = nl_attr(h, IFLA_LINKINFO, NULL, 0);
+    nl_attr(h, IFLA_INFO_KIND, "rmnet", 5);
+    data = nl_attr(h, IFLA_INFO_DATA, NULL, 0);
+    nl_attr(h, IFLA_RMNET_MUX_ID, &mux, 2);
+    nl_attr(h, IFLA_RMNET_FLAGS, &flags, sizeof(flags));
+    data->rta_len = (char *)h + h->nlmsg_len - (char *)data;
+    info->rta_len = (char *)h + h->nlmsg_len - (char *)info;
+    return nl_talk(h);
+}
+
+static int link_flags_set(const char *name, bool up)
 {
     struct ifreq ifr = {0};
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -194,34 +305,99 @@ static int link_set(int channel, bool up)
 
     if (fd < 0)
         return -errno;
-    snprintf(ifr.ifr_name, IFNAMSIZ, "wwan%d", channel);
+    snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
     if (!ioctl(fd, SIOCGIFFLAGS, &ifr)) {
         ifr.ifr_flags = up ? ifr.ifr_flags | IFF_UP : ifr.ifr_flags & ~IFF_UP;
         rc = ioctl(fd, SIOCSIFFLAGS, &ifr);
     }
     if (rc) {
         rc = -errno;
-        LOG("wwan%d %s failed: %s", channel, up ? "up" : "down", strerror(errno));
+        LOG("%s %s failed: %s", name, up ? "up" : "down", strerror(errno));
     }
     close(fd);
     return rc;
 }
 
-static void set_data_format(void)
+static int link_set(const struct data_call *call, bool up)
+{
+    if (has_ipa()) {
+        if (up) {
+            int rc = link_flags_set(IPA_BASE_LINK, true);
+            if (rc)
+                return rc;
+            rc = rmnet_link_add(call->ifname, (uint16_t)(call->channel + 1));
+            if (rc) {
+                LOG("rmnet_link_add %s failed: %d", call->ifname, rc);
+                return rc;
+            }
+            return link_flags_set(call->ifname, true);
+        }
+        link_flags_set(call->ifname, false);
+        rmnet_link_del(call->ifname);
+        return 0;
+    }
+    return link_flags_set(call->ifname, up);
+}
+
+static void open_dpm_port(void)
+{
+    static bool done;
+    struct data_family dpm = {.sock = -1};
+    struct msg req, resp;
+    uint8_t port[17];
+    uint32_t tx_pipe, rx_pipe;
+    int rc;
+
+    if (done || family_open(&dpm, QMI_DPM))
+        return;
+    tx_pipe = read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/tx_endpoint_id",
+                             IPA_DEFAULT_TX_PIPE);
+    rx_pipe = read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/rx_endpoint_id",
+                             IPA_DEFAULT_RX_PIPE);
+    port[0] = 1;
+    put32(port + 1, EP_TYPE_EMBEDDED);
+    put32(port + 5, IPA_IFACE_ID);
+    put32(port + 9, tx_pipe);
+    put32(port + 13, rx_pipe);
+    msg_init(&req, DPM_OPEN_PORT);
+    msg_add(&req, 0x11, port, sizeof(port));
+    rc = transact(&dpm, &req, &resp, 5000);
+    LOG("dpm open port (ep=%u/%u pipes=%u/%u): %d", EP_TYPE_EMBEDDED, IPA_IFACE_ID, tx_pipe,
+        rx_pipe, rc);
+    done = !rc;
+    family_close(&dpm);
+}
+
+static void set_data_format(bool ipa)
 {
     static bool done;
     struct data_family wda = {.sock = -1};
     struct msg req, resp;
     int rc;
 
-    if (done || family_open(&wda, QMI_WDA))
+    if (done)
+        return;
+    if (ipa)
+        open_dpm_port();
+    if (family_open(&wda, QMI_WDA))
         return;
     msg_init(&req, WDA_SET_DATA_FORMAT);
     msg_add32(&req, 0x11, 2);
-    msg_add32(&req, 0x12, 0);
-    msg_add32(&req, 0x13, 0);
+    if (ipa) {
+        uint8_t ep[8];
+        put32(ep, EP_TYPE_EMBEDDED);
+        put32(ep + 4, IPA_IFACE_ID);
+        msg_add32(&req, 0x12, WDA_AGG_QMAP);
+        msg_add32(&req, 0x13, WDA_AGG_QMAP);
+        msg_add32(&req, 0x15, WDA_DL_MAX_DATAGRAMS);
+        msg_add32(&req, 0x16, WDA_DL_MAX_SIZE);
+        msg_add(&req, 0x17, ep, sizeof(ep));
+    } else {
+        msg_add32(&req, 0x12, 0);
+        msg_add32(&req, 0x13, 0);
+    }
     rc = transact(&wda, &req, &resp, 5000);
-    LOG("set raw-ip data format: %d", rc);
+    LOG("set %s data format: %d", ipa ? "qmap/raw-ip" : "raw-ip", rc);
     done = !rc;
     family_close(&wda);
 }
@@ -280,25 +456,39 @@ static int get_settings(struct data_family *f, bool v6)
     return f->address[0] ? 0 : -ENODATA;
 }
 
-static int family_start(struct data_family *f, int channel, const struct data_request *d, bool v6,
-                        int *end_reason)
+static int family_start(struct data_family *f, int channel, bool ipa, const struct data_request *d,
+                        bool v6, int *end_reason)
 {
     struct msg req, resp;
     const uint8_t *p;
-    uint8_t port[2];
     int rc = family_open(f, QMI_WDS);
 
     if (rc)
         return rc;
 
-    msg_init(&req, WDS_BIND_DATA_PORT);
-    put16(port, SIO_PORT_A2_MUX_RMNET0 + channel);
-    msg_add(&req, 0x01, port, 2);
-    rc = transact(f, &req, &resp, 5000);
-    if (rc) {
-        LOG("bind data port %d: %d", channel, rc);
-        if (channel)
+    if (ipa) {
+        uint8_t ep[8];
+        put32(ep, EP_TYPE_EMBEDDED);
+        put32(ep + 4, IPA_IFACE_ID);
+        msg_init(&req, WDS_BIND_MUX_DATA_PORT);
+        msg_add(&req, 0x10, ep, sizeof(ep));
+        msg_add8(&req, 0x11, (uint8_t)(channel + 1));
+        rc = transact(f, &req, &resp, 5000);
+        if (rc) {
+            LOG("bind mux %d: %d", channel + 1, rc);
             goto fail;
+        }
+    } else {
+        uint8_t port[2];
+        msg_init(&req, WDS_BIND_DATA_PORT);
+        put16(port, SIO_PORT_A2_MUX_RMNET0 + channel);
+        msg_add(&req, 0x01, port, 2);
+        rc = transact(f, &req, &resp, 5000);
+        if (rc) {
+            LOG("bind data port %d: %d", channel, rc);
+            if (channel)
+                goto fail;
+        }
     }
 
     msg_init(&req, WDS_SET_IP_FAMILY);
@@ -357,25 +547,29 @@ void data_call_init(struct data_call *call, int channel)
 {
     memset(call, 0, sizeof(*call));
     call->channel = channel;
+    snprintf(call->ifname, sizeof(call->ifname), "wwan%d", channel);
     call->v4.sock = -1;
     call->v6.sock = -1;
 }
 
 int data_call_start(struct data_call *call, const struct data_request *req, int *end_reason)
 {
+    bool ipa = has_ipa();
     int rc4 = -ENOENT, rc6 = -ENOENT;
 
     *end_reason = 0;
-    set_data_format();
-    link_set(call->channel, true);
+    snprintf(call->ifname, sizeof(call->ifname), "%s%d", ipa ? "rmnet_data" : "wwan",
+             call->channel);
+    set_data_format(ipa);
+    link_set(call, true);
     if (req->ipv4)
-        rc4 = family_start(&call->v4, call->channel, req, false, end_reason);
+        rc4 = family_start(&call->v4, call->channel, ipa, req, false, end_reason);
     if (req->ipv6)
-        rc6 = family_start(&call->v6, call->channel, req, true, end_reason);
+        rc6 = family_start(&call->v6, call->channel, ipa, req, true, end_reason);
     call->active = !rc4 || !rc6;
     if (call->active)
         return 0;
-    link_set(call->channel, false);
+    link_set(call, false);
     return req->ipv6 ? rc6 : rc4;
 }
 
@@ -383,7 +577,7 @@ void data_call_stop(struct data_call *call)
 {
     family_stop(&call->v4);
     family_stop(&call->v6);
-    link_set(call->channel, false);
+    link_set(call, false);
     call->active = false;
 }
 
@@ -419,7 +613,7 @@ bool data_call_poll(struct data_call *call)
     if (!dropped4 && !dropped6)
         return false;
     if (call->v4.sock < 0 && call->v6.sock < 0) {
-        link_set(call->channel, false);
+        link_set(call, false);
         call->active = false;
     }
     return true;

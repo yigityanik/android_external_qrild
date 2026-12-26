@@ -30,7 +30,7 @@ static data::SetupDataCallResult makeResult(const data_call& c) {
     r.type = v4 && v6 ? data::PdpProtocolType::IPV4V6
              : v6     ? data::PdpProtocolType::IPV6
                       : data::PdpProtocolType::IP;
-    r.ifname = "wwan" + std::to_string(c.channel);
+    r.ifname = c.ifname;
     for (const data_family* f : {&c.v4, &c.v6}) {
         if (f->sock < 0) continue;
         data::LinkAddress a;
@@ -110,7 +110,8 @@ void RadioData::onResponseFunctionsSet() {
                 req.ipv6 = p.protocol != data::PdpProtocolType::IP;
                 int reason = 0;
                 int rc = data_call_start(&mCalls[slot], &req, &reason);
-                ALOGI("setup '%s' on wwan%d: %d (end reason %d)", req.apn, slot, rc, reason);
+                ALOGI("setup '%s' on %s: %d (end reason %d)", req.apn, mCalls[slot].ifname, rc,
+                      reason);
                 if (!rc) {
                     mApn[slot] = p.apn;
                     result = makeResult(mCalls[slot]);
