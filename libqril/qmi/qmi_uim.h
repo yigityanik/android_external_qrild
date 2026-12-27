@@ -22,7 +22,16 @@ extern struct qmi_elem_info uim_get_file_attrs_req_ei[];
 extern struct qmi_elem_info uim_get_file_attrs_resp_ei[];
 extern struct qmi_elem_info uim_refresh_ei[];
 extern struct qmi_elem_info uim_event_registration_req_ei[];
+extern struct qmi_elem_info uim_set_pin_protection_req_ei[];
+extern struct qmi_elem_info uim_verify_pin_req_ei[];
+extern struct qmi_elem_info uim_unblock_pin_req_ei[];
+extern struct qmi_elem_info uim_change_pin_req_ei[];
+extern struct qmi_elem_info uim_pin_resp_ei[];
 
+#define QMI_UIM_SET_PIN_PROTECTION 37
+#define QMI_UIM_VERIFY_PIN 38
+#define QMI_UIM_UNBLOCK_PIN 39
+#define QMI_UIM_CHANGE_PIN 40
 #define QMI_UIM_EVENT_REGISTRATION 46
 #define QMI_UIM_GET_CARD_STATUS 47
 #define QMI_UIM_CHANGE_PROVISIONING_SESSION 56
@@ -339,6 +348,71 @@ struct uim_event_registration_req { // 0x002e
 	uint32_t event_mask;  // 0x01
 };
 
+struct uim_pin_retries {
+	uint8_t verify_left;
+	uint8_t unblock_left;
+};
+
+struct uim_set_pin_protection_info {
+	uint8_t pin_id;
+	uint8_t pin_operation;
+	uint8_t pin_len;
+	uint8_t pin[16];
+};
+
+struct uim_verify_pin_info {
+	uint8_t pin_id;
+	uint8_t pin_len;
+	uint8_t pin[16];
+};
+
+struct uim_unblock_pin_info {
+	uint8_t pin_id;
+	uint8_t puk_len;
+	uint8_t puk[16];
+	uint8_t new_pin_len;
+	uint8_t new_pin[16];
+};
+
+struct uim_change_pin_info {
+	uint8_t pin_id;
+	uint8_t old_pin_len;
+	uint8_t old_pin[16];
+	uint8_t new_pin_len;
+	uint8_t new_pin[16];
+};
+
+struct uim_set_pin_protection_req { // 0x0025
+	struct qmi_message_header hdr;
+	struct uim_session_t session;  // 0x01
+	struct uim_set_pin_protection_info info;  // 0x02
+};
+
+struct uim_verify_pin_req { // 0x0026
+	struct qmi_message_header hdr;
+	struct uim_session_t session;  // 0x01
+	struct uim_verify_pin_info info;  // 0x02
+};
+
+struct uim_unblock_pin_req { // 0x0027
+	struct qmi_message_header hdr;
+	struct uim_session_t session;  // 0x01
+	struct uim_unblock_pin_info info;  // 0x02
+};
+
+struct uim_change_pin_req { // 0x0028
+	struct qmi_message_header hdr;
+	struct uim_session_t session;  // 0x01
+	struct uim_change_pin_info info;  // 0x02
+};
+
+struct uim_pin_resp {
+	struct qmi_message_header hdr;
+	struct qmi_response_type_v01 res;  // 0x02
+	bool retries_valid;
+	struct uim_pin_retries retries;  // 0x10
+};
+
 #define UIM_GET_CARD_STATUS_RESP_NEW ({ \
 	struct uim_get_card_status_resp *ptr = malloc(sizeof(struct uim_get_card_status_resp)); \
 	ptr->hdr.qmi_header.type = 2; \
@@ -496,5 +570,40 @@ struct uim_event_registration_req { // 0x002e
 	ptr->hdr.ei = uim_event_registration_req_ei; \
 	ptr->hdr.service = 0x0b; \
 	ptr->hdr.name = "event_registration_req"; ptr; })
+#define UIM_SET_PIN_PROTECTION_REQ_NEW ({ \
+	struct uim_set_pin_protection_req *ptr = malloc(sizeof(struct uim_set_pin_protection_req)); \
+	ptr->hdr.qmi_header.type = 0; \
+	ptr->hdr.qmi_header.msg_id = 0x0025; \
+	ptr->hdr.ei = uim_set_pin_protection_req_ei; \
+	ptr->hdr.service = 0x0b; \
+	ptr->hdr.name = "set_pin_protection_req"; ptr; })
+#define UIM_VERIFY_PIN_REQ_NEW ({ \
+	struct uim_verify_pin_req *ptr = malloc(sizeof(struct uim_verify_pin_req)); \
+	ptr->hdr.qmi_header.type = 0; \
+	ptr->hdr.qmi_header.msg_id = 0x0026; \
+	ptr->hdr.ei = uim_verify_pin_req_ei; \
+	ptr->hdr.service = 0x0b; \
+	ptr->hdr.name = "verify_pin_req"; ptr; })
+#define UIM_UNBLOCK_PIN_REQ_NEW ({ \
+	struct uim_unblock_pin_req *ptr = malloc(sizeof(struct uim_unblock_pin_req)); \
+	ptr->hdr.qmi_header.type = 0; \
+	ptr->hdr.qmi_header.msg_id = 0x0027; \
+	ptr->hdr.ei = uim_unblock_pin_req_ei; \
+	ptr->hdr.service = 0x0b; \
+	ptr->hdr.name = "unblock_pin_req"; ptr; })
+#define UIM_CHANGE_PIN_REQ_NEW ({ \
+	struct uim_change_pin_req *ptr = malloc(sizeof(struct uim_change_pin_req)); \
+	ptr->hdr.qmi_header.type = 0; \
+	ptr->hdr.qmi_header.msg_id = 0x0028; \
+	ptr->hdr.ei = uim_change_pin_req_ei; \
+	ptr->hdr.service = 0x0b; \
+	ptr->hdr.name = "change_pin_req"; ptr; })
+#define UIM_PIN_RESP_NEW(id) ({ \
+	struct uim_pin_resp *ptr = malloc(sizeof(struct uim_pin_resp)); \
+	ptr->hdr.qmi_header.type = 2; \
+	ptr->hdr.qmi_header.msg_id = (id); \
+	ptr->hdr.ei = uim_pin_resp_ei; \
+	ptr->hdr.service = 0x0b; \
+	ptr->hdr.name = "pin_resp"; ptr; })
 
 #endif

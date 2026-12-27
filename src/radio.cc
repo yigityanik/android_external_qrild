@@ -183,6 +183,10 @@ class RadioConfig : public RadioConfigBase {
         if (mResp) mResp->getSimSlotsStatusResponse(rspInfo(in_serial), {slot});
         return ::ndk::ScopedAStatus::ok();
     }
+    ::ndk::ScopedAStatus setPreferredDataModem(int32_t in_serial, int8_t in_modemId) override {
+        if (mResp) mResp->setPreferredDataModemResponse(rspInfo(in_serial));
+        return ::ndk::ScopedAStatus::ok();
+    }
 };
 
 class RadioModem : public RadioModemBase {
@@ -271,6 +275,12 @@ class RadioModem : public RadioModemBase {
     }
 };
 
+static RadioError pinError(int rc) {
+    if (!rc) return RadioError::NONE;
+    if (rc == 12 || rc == 35 || rc == 36) return RadioError::PASSWORD_INCORRECT;
+    return RadioError::MODEM_ERR;
+}
+
 class RadioSim : public RadioSimBase {
   protected:
     void onResponseFunctionsSet() override { simChanged(); }
@@ -287,7 +297,80 @@ class RadioSim : public RadioSimBase {
                                                const std::string& in_password,
                                                int32_t in_serviceClass,
                                                const std::string& in_appId) override {
-        if (mResp) mResp->getFacilityLockForAppResponse(rspInfo(in_serial), 0);
+        int locked = 0;
+        if (in_facility == "SC") {
+            glue_card c;
+            if (glue_get_card(&c) == 0 && c.present && (c.pin1_state == 1 || c.pin1_state == 2))
+                locked = 1;
+        }
+        if (mResp) mResp->getFacilityLockForAppResponse(rspInfo(in_serial), locked);
+        return ::ndk::ScopedAStatus::ok();
+    }
+    ::ndk::ScopedAStatus setFacilityLockForApp(int32_t in_serial, const std::string& in_facility,
+                                               bool in_lockState, const std::string& in_password,
+                                               int32_t in_serviceClass,
+                                               const std::string& in_appId) override {
+        if (in_facility != "SC") {
+            if (mResp) mResp->setFacilityLockForAppResponse(notSupported(in_serial), -1);
+            return ::ndk::ScopedAStatus::ok();
+        }
+        int retries = -1;
+        int rc = glue_set_pin_protection(1, in_lockState, in_password.c_str(), &retries);
+        if (mResp) mResp->setFacilityLockForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
+        simChanged();
+        return ::ndk::ScopedAStatus::ok();
+    }
+    ::ndk::ScopedAStatus supplyIccPinForApp(int32_t in_serial, const std::string& in_pin,
+                                            const std::string& in_aid) override {
+        int retries = -1;
+        int rc = glue_verify_pin(1, in_pin.c_str(), &retries);
+        ALOGI("supplyIccPinForApp: rc=%d retries=%d", rc, retries);
+        if (mResp) mResp->supplyIccPinForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
+        simChanged();
+        return ::ndk::ScopedAStatus::ok();
+    }
+    ::ndk::ScopedAStatus supplyIccPin2ForApp(int32_t in_serial, const std::string& in_pin2,
+                                             const std::string& in_aid) override {
+        int retries = -1;
+        int rc = glue_verify_pin(2, in_pin2.c_str(), &retries);
+        if (mResp) mResp->supplyIccPin2ForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
+        simChanged();
+        return ::ndk::ScopedAStatus::ok();
+    }
+    ::ndk::ScopedAStatus supplyIccPukForApp(int32_t in_serial, const std::string& in_puk,
+                                            const std::string& in_pin,
+                                            const std::string& in_aid) override {
+        int retries = -1;
+        int rc = glue_unblock_pin(1, in_puk.c_str(), in_pin.c_str(), &retries);
+        if (mResp) mResp->supplyIccPukForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
+        simChanged();
+        return ::ndk::ScopedAStatus::ok();
+    }
+    ::ndk::ScopedAStatus supplyIccPuk2ForApp(int32_t in_serial, const std::string& in_puk2,
+                                             const std::string& in_pin2,
+                                             const std::string& in_aid) override {
+        int retries = -1;
+        int rc = glue_unblock_pin(2, in_puk2.c_str(), in_pin2.c_str(), &retries);
+        if (mResp) mResp->supplyIccPuk2ForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
+        simChanged();
+        return ::ndk::ScopedAStatus::ok();
+    }
+    ::ndk::ScopedAStatus changeIccPinForApp(int32_t in_serial, const std::string& in_oldPin,
+                                            const std::string& in_newPin,
+                                            const std::string& in_aid) override {
+        int retries = -1;
+        int rc = glue_change_pin(1, in_oldPin.c_str(), in_newPin.c_str(), &retries);
+        if (mResp) mResp->changeIccPinForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
+        simChanged();
+        return ::ndk::ScopedAStatus::ok();
+    }
+    ::ndk::ScopedAStatus changeIccPin2ForApp(int32_t in_serial, const std::string& in_oldPin2,
+                                             const std::string& in_newPin2,
+                                             const std::string& in_aid) override {
+        int retries = -1;
+        int rc = glue_change_pin(2, in_oldPin2.c_str(), in_newPin2.c_str(), &retries);
+        if (mResp) mResp->changeIccPin2ForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
+        simChanged();
         return ::ndk::ScopedAStatus::ok();
     }
     ::ndk::ScopedAStatus getIccCardStatus(int32_t in_serial) override {
@@ -532,6 +615,14 @@ class RadioMessaging : public RadioMessagingBase {
     }
 };
 
+class RadioVoice : public RadioVoiceBase {
+  public:
+    ::ndk::ScopedAStatus getCurrentCalls(int32_t in_serial) override {
+        if (mResp) mResp->getCurrentCallsResponse(rspInfo(in_serial), {});
+        return ::ndk::ScopedAStatus::ok();
+    }
+};
+
 static std::shared_ptr<RadioSim> gSim;
 static std::shared_ptr<RadioNetwork> gNetwork;
 static std::shared_ptr<RadioMessaging> gMessaging;
@@ -572,7 +663,7 @@ int main() {
     gNetwork = ndk::SharedRefBase::make<RadioNetwork>();
     auto data = ndk::SharedRefBase::make<RadioData>();
     gMessaging = ndk::SharedRefBase::make<RadioMessaging>();
-    auto voice = ndk::SharedRefBase::make<RadioVoiceBase>();
+    auto voice = ndk::SharedRefBase::make<RadioVoice>();
 
     addService(cfg, "default");
     addService(mdm, "slot1");

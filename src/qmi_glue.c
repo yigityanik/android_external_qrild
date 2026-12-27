@@ -448,6 +448,106 @@ int glue_get_card(struct glue_card *c)
 	return 0;
 }
 
+static size_t copy_pin_bytes(uint8_t *dst, size_t max, const char *src)
+{
+	size_t n = strlen(src);
+
+	if (n > max)
+		n = max;
+	memcpy(dst, src, n);
+	return n;
+}
+
+int glue_verify_pin(int pin_id, const char *pin, int *retries)
+{
+	struct uim_verify_pin_req *req = UIM_VERIFY_PIN_REQ_NEW;
+	struct uim_pin_resp *resp = UIM_PIN_RESP_NEW(QMI_UIM_VERIFY_PIN);
+	int rc;
+
+	*retries = -1;
+	memset((char *)req + sizeof(req->hdr), 0, sizeof(*req) - sizeof(req->hdr));
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
+	req->session.type = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+	req->info.pin_id = (uint8_t)pin_id;
+	req->info.pin_len = (uint8_t)copy_pin_bytes(req->info.pin, sizeof(req->info.pin), pin);
+
+	rc = libqril_send_message_sync(&req->hdr, &resp->hdr);
+	if (resp->retries_valid)
+		*retries = resp->retries.verify_left;
+	free(req);
+	free(resp);
+	return rc;
+}
+
+int glue_unblock_pin(int pin_id, const char *puk, const char *new_pin, int *retries)
+{
+	struct uim_unblock_pin_req *req = UIM_UNBLOCK_PIN_REQ_NEW;
+	struct uim_pin_resp *resp = UIM_PIN_RESP_NEW(QMI_UIM_UNBLOCK_PIN);
+	int rc;
+
+	*retries = -1;
+	memset((char *)req + sizeof(req->hdr), 0, sizeof(*req) - sizeof(req->hdr));
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
+	req->session.type = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+	req->info.pin_id = (uint8_t)pin_id;
+	req->info.puk_len = (uint8_t)copy_pin_bytes(req->info.puk, sizeof(req->info.puk), puk);
+	req->info.new_pin_len =
+		(uint8_t)copy_pin_bytes(req->info.new_pin, sizeof(req->info.new_pin), new_pin);
+
+	rc = libqril_send_message_sync(&req->hdr, &resp->hdr);
+	if (resp->retries_valid)
+		*retries = resp->retries.unblock_left;
+	free(req);
+	free(resp);
+	return rc;
+}
+
+int glue_change_pin(int pin_id, const char *old_pin, const char *new_pin, int *retries)
+{
+	struct uim_change_pin_req *req = UIM_CHANGE_PIN_REQ_NEW;
+	struct uim_pin_resp *resp = UIM_PIN_RESP_NEW(QMI_UIM_CHANGE_PIN);
+	int rc;
+
+	*retries = -1;
+	memset((char *)req + sizeof(req->hdr), 0, sizeof(*req) - sizeof(req->hdr));
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
+	req->session.type = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+	req->info.pin_id = (uint8_t)pin_id;
+	req->info.old_pin_len =
+		(uint8_t)copy_pin_bytes(req->info.old_pin, sizeof(req->info.old_pin), old_pin);
+	req->info.new_pin_len =
+		(uint8_t)copy_pin_bytes(req->info.new_pin, sizeof(req->info.new_pin), new_pin);
+
+	rc = libqril_send_message_sync(&req->hdr, &resp->hdr);
+	if (resp->retries_valid)
+		*retries = resp->retries.verify_left;
+	free(req);
+	free(resp);
+	return rc;
+}
+
+int glue_set_pin_protection(int pin_id, bool enable, const char *pin, int *retries)
+{
+	struct uim_set_pin_protection_req *req = UIM_SET_PIN_PROTECTION_REQ_NEW;
+	struct uim_pin_resp *resp = UIM_PIN_RESP_NEW(QMI_UIM_SET_PIN_PROTECTION);
+	int rc;
+
+	*retries = -1;
+	memset((char *)req + sizeof(req->hdr), 0, sizeof(*req) - sizeof(req->hdr));
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
+	req->session.type = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+	req->info.pin_id = (uint8_t)pin_id;
+	req->info.pin_operation = enable ? 1 : 0;
+	req->info.pin_len = (uint8_t)copy_pin_bytes(req->info.pin, sizeof(req->info.pin), pin);
+
+	rc = libqril_send_message_sync(&req->hdr, &resp->hdr);
+	if (resp->retries_valid)
+		*retries = resp->retries.verify_left;
+	free(req);
+	free(resp);
+	return rc;
+}
+
 static void decode_name(char *dst, int len, uint8_t enc, const uint8_t *src, uint8_t src_len)
 {
 	int i, n = 0;

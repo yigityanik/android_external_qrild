@@ -1259,3 +1259,250 @@ struct qmi_elem_info uim_event_registration_req_ei[] = {
 	{}
 };
 
+static struct qmi_elem_info uim_pin_retries_ei[] = {
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_pin_retries, verify_left),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_pin_retries, unblock_left),
+	},
+	{}
+};
+
+static struct qmi_elem_info uim_set_pin_protection_info_ei[] = {
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_set_pin_protection_info, pin_id),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_set_pin_protection_info, pin_operation),
+	},
+	{
+		.data_type = QMI_DATA_LEN,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_set_pin_protection_info, pin_len),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 16,
+		.array_type = VAR_LEN_ARRAY,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_set_pin_protection_info, pin),
+	},
+	{}
+};
+
+static struct qmi_elem_info uim_verify_pin_info_ei[] = {
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_verify_pin_info, pin_id),
+	},
+	{
+		.data_type = QMI_DATA_LEN,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_verify_pin_info, pin_len),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 16,
+		.array_type = VAR_LEN_ARRAY,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_verify_pin_info, pin),
+	},
+	{}
+};
+
+static struct qmi_elem_info uim_unblock_pin_info_ei[] = {
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_unblock_pin_info, pin_id),
+	},
+	{
+		.data_type = QMI_DATA_LEN,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_unblock_pin_info, puk_len),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 16,
+		.array_type = VAR_LEN_ARRAY,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_unblock_pin_info, puk),
+	},
+	{
+		.data_type = QMI_DATA_LEN,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_unblock_pin_info, new_pin_len),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 16,
+		.array_type = VAR_LEN_ARRAY,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_unblock_pin_info, new_pin),
+	},
+	{}
+};
+
+static struct qmi_elem_info uim_change_pin_info_ei[] = {
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_change_pin_info, pin_id),
+	},
+	{
+		.data_type = QMI_DATA_LEN,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_change_pin_info, old_pin_len),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 16,
+		.array_type = VAR_LEN_ARRAY,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_change_pin_info, old_pin),
+	},
+	{
+		.data_type = QMI_DATA_LEN,
+		.elem_len = 1,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_change_pin_info, new_pin_len),
+	},
+	{
+		.data_type = QMI_UNSIGNED_1_BYTE,
+		.elem_len = 16,
+		.array_type = VAR_LEN_ARRAY,
+		.elem_size = sizeof(uint8_t),
+		.offset = offsetof(struct uim_change_pin_info, new_pin),
+	},
+	{}
+};
+
+struct qmi_elem_info uim_set_pin_protection_req_ei[] = {
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_session_t),
+		.tlv_type = 1,
+		.offset = offsetof(struct uim_set_pin_protection_req, session),
+		.ei_array = uim_session_t_ei,
+	},
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_set_pin_protection_info),
+		.tlv_type = 2,
+		.offset = offsetof(struct uim_set_pin_protection_req, info),
+		.ei_array = uim_set_pin_protection_info_ei,
+	},
+	{}
+};
+
+struct qmi_elem_info uim_verify_pin_req_ei[] = {
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_session_t),
+		.tlv_type = 1,
+		.offset = offsetof(struct uim_verify_pin_req, session),
+		.ei_array = uim_session_t_ei,
+	},
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_verify_pin_info),
+		.tlv_type = 2,
+		.offset = offsetof(struct uim_verify_pin_req, info),
+		.ei_array = uim_verify_pin_info_ei,
+	},
+	{}
+};
+
+struct qmi_elem_info uim_unblock_pin_req_ei[] = {
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_session_t),
+		.tlv_type = 1,
+		.offset = offsetof(struct uim_unblock_pin_req, session),
+		.ei_array = uim_session_t_ei,
+	},
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_unblock_pin_info),
+		.tlv_type = 2,
+		.offset = offsetof(struct uim_unblock_pin_req, info),
+		.ei_array = uim_unblock_pin_info_ei,
+	},
+	{}
+};
+
+struct qmi_elem_info uim_change_pin_req_ei[] = {
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_session_t),
+		.tlv_type = 1,
+		.offset = offsetof(struct uim_change_pin_req, session),
+		.ei_array = uim_session_t_ei,
+	},
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_change_pin_info),
+		.tlv_type = 2,
+		.offset = offsetof(struct uim_change_pin_req, info),
+		.ei_array = uim_change_pin_info_ei,
+	},
+	{}
+};
+
+struct qmi_elem_info uim_pin_resp_ei[] = {
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct qmi_response_type_v01),
+		.tlv_type = 2,
+		.offset = offsetof(struct uim_pin_resp, res),
+		.ei_array = qmi_response_type_v01_ei,
+	},
+	{
+		.data_type = QMI_OPT_FLAG,
+		.elem_len = 1,
+		.elem_size = sizeof(bool),
+		.tlv_type = 16,
+		.offset = offsetof(struct uim_pin_resp, retries_valid),
+	},
+	{
+		.data_type = QMI_STRUCT,
+		.elem_len = 1,
+		.elem_size = sizeof(struct uim_pin_retries),
+		.tlv_type = 16,
+		.offset = offsetof(struct uim_pin_resp, retries),
+		.ei_array = uim_pin_retries_ei,
+	},
+	{}
+};
+
