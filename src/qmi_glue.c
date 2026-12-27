@@ -188,10 +188,11 @@ int glue_get_ids(char *imei, char *imeisv, int len)
 	struct dms_get_ids_resp *resp = DMS_GET_IDS_RESP_NEW;
 	int rc;
 
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
 	rc = libqril_send_basic_request_sync(QMI_SERVICE_DMS, QMI_DMS_GET_IDS, &resp->hdr);
 	if (!rc) {
-		copy_str(imei, len, resp->imei, resp->imei_len);
-		copy_str(imeisv, len, resp->imei_ver, resp->imei_ver_len);
+		snprintf(imei, len, "%s", resp->imei);
+		snprintf(imeisv, len, "%s", resp->imei_ver);
 	}
 	free(resp);
 	return rc;
@@ -202,9 +203,10 @@ int glue_get_revision(char *rev, int len)
 	struct dms_get_revision_resp *resp = DMS_GET_REVISION_RESP_NEW;
 	int rc;
 
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
 	rc = libqril_send_basic_request_sync(QMI_SERVICE_DMS, QMI_DMS_GET_REVISION, &resp->hdr);
 	if (!rc)
-		copy_str(rev, len, resp->revision, resp->revision_len);
+		snprintf(rev, len, "%s", resp->revision);
 	free(resp);
 	return rc;
 }
@@ -214,9 +216,10 @@ int glue_get_imsi(char *imsi, int len)
 	struct dms_uim_get_imsi *resp = DMS_UIM_GET_IMSI_NEW;
 	int rc;
 
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
 	rc = libqril_send_basic_request_sync(QMI_SERVICE_DMS, QMI_DMS_UIM_GET_IMSI, &resp->hdr);
 	if (!rc)
-		copy_str(imsi, len, resp->imsi, resp->imsi_len);
+		snprintf(imsi, len, "%s", resp->imsi);
 	free(resp);
 	return rc;
 }
@@ -258,9 +261,10 @@ int glue_get_msisdn(char *msisdn, int len)
 	struct dms_get_msisdn *resp = DMS_GET_MSISDN_NEW;
 	int rc;
 
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
 	rc = libqril_send_basic_request_sync(QMI_SERVICE_DMS, QMI_DMS_GET_MSISDN, &resp->hdr);
 	if (!rc)
-		copy_str(msisdn, len, resp->msisdn, resp->msisdn_len);
+		snprintf(msisdn, len, "%s", resp->msisdn);
 	free(resp);
 	return rc;
 }
@@ -294,6 +298,7 @@ int glue_get_serving(struct glue_serving *s)
 	int rc;
 
 	memset(s, 0, sizeof(*s));
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
 	rc = libqril_send_basic_request_sync(QMI_SERVICE_NAS, QMI_NAS_SERVING_SYSTEM_REPORT,
 					     &resp->hdr);
 	if (!rc) {
@@ -308,8 +313,8 @@ int glue_get_serving(struct glue_serving *s)
 		if (resp->plmn_valid) {
 			s->mcc = resp->plmn.mcc;
 			s->mnc = resp->plmn.mnc;
-			copy_str(s->description, sizeof(s->description), resp->plmn.description,
-				 resp->plmn.description_len);
+			snprintf(s->description, sizeof(s->description), "%s",
+				 resp->plmn.description);
 			if (!s->description[0]) {
 				char short_name[65];
 

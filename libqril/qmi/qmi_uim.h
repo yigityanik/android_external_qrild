@@ -85,7 +85,7 @@ struct uim_card_status_cards {
 	uint8_t upuk_retries;
 	uint8_t error_code;
 	uint8_t applications_len;
-	struct uim_card_status_cards_applications applications[2];
+	struct uim_card_status_cards_applications applications[4];
 };
 
 struct uim_card_status {
