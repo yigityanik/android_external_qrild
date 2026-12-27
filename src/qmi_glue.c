@@ -16,6 +16,7 @@
 static struct glue_callbacks callbacks;
 static uint32_t sms_transaction_id;
 static bool sms_needs_ack;
+static int active_slot;
 
 static void handle_wms_event(struct qmi_header *hdr, size_t len)
 {
@@ -115,8 +116,21 @@ static int setup_sms(void)
 	return rc;
 }
 
+static int register_uim_indications(void)
+{
+	struct uim_event_registration_req *req = UIM_EVENT_REGISTRATION_REQ_NEW;
+	int rc;
+
+	memset((char *)req + sizeof(req->hdr), 0, sizeof(*req) - sizeof(req->hdr));
+	req->event_mask = 0x01;
+	rc = libqril_send_message_ack_sync(&req->hdr);
+	free(req);
+	return rc;
+}
+
 int glue_init(const struct glue_callbacks *cb)
 {
+	struct glue_card card;
 	int rc;
 
 	callbacks = *cb;
@@ -135,6 +149,12 @@ int glue_init(const struct glue_callbacks *cb)
 	rc = register_nas_indications();
 	if (rc)
 		log_error("Failed to register NAS indications: %d", rc);
+
+	rc = register_uim_indications();
+	if (rc)
+		log_error("Failed to register UIM indications: %d", rc);
+
+	glue_get_card(&card);
 
 	setup_sms();
 
@@ -233,7 +253,7 @@ int glue_get_iccid(char *iccid, int len)
 
 	iccid[0] = '\0';
 	memset((char *)req + sizeof(req->hdr), 0, sizeof(*req) - sizeof(req->hdr));
-	req->session.type = 6;
+	req->session.type = active_slot == 1 ? 7 : 6;
 	req->file.file_id = 0x2fe2;
 	req->file.path_len = 2;
 	req->file.path[0] = 0x00;
@@ -331,26 +351,90 @@ int glue_get_serving(struct glue_serving *s)
 	return rc;
 }
 
+static int find_gw_app(const struct uim_card_status_cards *card)
+{
+	int i, fallback = -1;
+
+	for (i = 0; i < card->applications_len && i < 4; i++) {
+		if (card->applications[i].type == 2)
+			return i;
+		if (card->applications[i].type == 1 && fallback < 0)
+			fallback = i;
+	}
+	return fallback >= 0 ? fallback : (card->applications_len ? 0 : -1);
+}
+
+static int provision_gw_app(int slot_idx, const struct uim_card_status_cards_applications *app)
+{
+	struct uim_change_provisioning_session_req *req = UIM_CHANGE_PROVISIONING_SESSION_REQ_NEW;
+	struct uim_change_provisioning_session_resp *resp = UIM_CHANGE_PROVISIONING_SESSION_RESP_NEW;
+	uint8_t aid_len = app->application_identifier_value_len;
+	int rc;
+
+	if (aid_len > sizeof(req->application_information.application_identifier_value))
+		aid_len = sizeof(req->application_information.application_identifier_value);
+	memset((char *)req + sizeof(req->hdr), 0, sizeof(*req) - sizeof(req->hdr));
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
+	req->session_change_valid = true;
+	req->session_change.session_type = QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING;
+	req->session_change.activate = 1;
+	req->application_information_valid = true;
+	req->application_information.slot = (uint8_t)(slot_idx + 1);
+	req->application_information.application_identifier_value_len = aid_len;
+	memcpy(req->application_information.application_identifier_value,
+	       app->application_identifier_value, aid_len);
+
+	rc = libqril_send_message_sync(&req->hdr, &resp->hdr);
+	log_info("provision slot %d primary GW: rc=%d", slot_idx + 1, rc);
+	free(req);
+	free(resp);
+	return rc;
+}
+
 int glue_get_card(struct glue_card *c)
 {
 	struct uim_get_card_status_resp *resp = UIM_GET_CARD_STATUS_RESP_NEW;
 	struct uim_card_status_cards *card;
 	struct uim_card_status_cards_applications *app;
-	int rc, i;
+	int rc, i, card_idx = 0, app_idx;
 
 	memset(c, 0, sizeof(*c));
+	memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
 	rc = libqril_send_basic_request_sync(QMI_SERVICE_UIM, QMI_UIM_GET_CARD_STATUS, &resp->hdr);
 	if (rc || !resp->status_valid || !resp->status.cards_len) {
 		free(resp);
 		return rc ? rc : -ENODEV;
 	}
 
-	card = &resp->status.cards[0];
+	for (i = 0; i < resp->status.cards_len && i < 2; i++) {
+		if (resp->status.cards[i].card_state == QMI_UIM_CARD_STATE_PRESENT) {
+			card_idx = i;
+			break;
+		}
+	}
+	active_slot = card_idx;
+	card = &resp->status.cards[card_idx];
+	app_idx = find_gw_app(card);
+
+	if (card->card_state == QMI_UIM_CARD_STATE_PRESENT && app_idx >= 0 &&
+	    resp->status.index_gw_primary == 0xffff &&
+	    card->applications[app_idx].state == QMI_UIM_CARD_APPLICATION_STATE_DETECTED &&
+	    provision_gw_app(card_idx, &card->applications[app_idx]) == 0) {
+		usleep(200000);
+		memset((char *)resp + sizeof(resp->hdr), 0, sizeof(*resp) - sizeof(resp->hdr));
+		if (libqril_send_basic_request_sync(QMI_SERVICE_UIM, QMI_UIM_GET_CARD_STATUS,
+						    &resp->hdr) == 0 &&
+		    resp->status_valid && card_idx < resp->status.cards_len) {
+			card = &resp->status.cards[card_idx];
+			app_idx = find_gw_app(card);
+		}
+	}
+
 	c->card_state = card->card_state;
-	c->present = card->card_state == 1;
+	c->present = card->card_state == QMI_UIM_CARD_STATE_PRESENT;
 	c->upin_state = card->upin_state;
-	if (card->applications_len) {
-		app = &card->applications[0];
+	if (app_idx >= 0) {
+		app = &card->applications[app_idx];
 		c->app_type = app->type;
 		c->app_state = app->state;
 		c->perso_state = app->personalization_state;

@@ -21,7 +21,9 @@ extern struct qmi_elem_info uim_read_record_resp_ei[];
 extern struct qmi_elem_info uim_get_file_attrs_req_ei[];
 extern struct qmi_elem_info uim_get_file_attrs_resp_ei[];
 extern struct qmi_elem_info uim_refresh_ei[];
+extern struct qmi_elem_info uim_event_registration_req_ei[];
 
+#define QMI_UIM_EVENT_REGISTRATION 46
 #define QMI_UIM_GET_CARD_STATUS 47
 #define QMI_UIM_CHANGE_PROVISIONING_SESSION 56
 #define QMI_UIM_GET_SLOT_STATUS 71
@@ -332,6 +334,11 @@ struct uim_refresh { // 0x0033
 	struct uim_refresh_ev_t event;  // 0x10
 };
 
+struct uim_event_registration_req { // 0x002e
+	struct qmi_message_header hdr;
+	uint32_t event_mask;  // 0x01
+};
+
 #define UIM_GET_CARD_STATUS_RESP_NEW ({ \
 	struct uim_get_card_status_resp *ptr = malloc(sizeof(struct uim_get_card_status_resp)); \
 	ptr->hdr.qmi_header.type = 2; \
@@ -482,5 +489,12 @@ struct uim_refresh { // 0x0033
 #define UIM_REFRESH_INITIALIZER { .hdr = { .qmi_header = { 4, 0, 0x0033, 0 },\
 	.ei = uim_refresh_ei, \
 	.service = 0x0b, .name = "refresh" } }
+#define UIM_EVENT_REGISTRATION_REQ_NEW ({ \
+	struct uim_event_registration_req *ptr = malloc(sizeof(struct uim_event_registration_req)); \
+	ptr->hdr.qmi_header.type = 0; \
+	ptr->hdr.qmi_header.msg_id = 0x002e; \
+	ptr->hdr.ei = uim_event_registration_req_ei; \
+	ptr->hdr.service = 0x0b; \
+	ptr->hdr.name = "event_registration_req"; ptr; })
 
 #endif

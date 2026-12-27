@@ -1248,3 +1248,14 @@ struct qmi_elem_info uim_refresh_ei[] = {
 	{}
 };
 
+struct qmi_elem_info uim_event_registration_req_ei[] = {
+	{
+		.data_type = QMI_UNSIGNED_4_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(uint32_t),
+		.tlv_type = 1,
+		.offset = offsetof(struct uim_event_registration_req, event_mask),
+	},
+	{}
+};
+
