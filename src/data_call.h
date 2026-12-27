@@ -22,6 +22,7 @@ struct data_family {
 struct data_call {
     bool active;
     int channel;
+    int sub;
     char ifname[16];
     struct data_family v4;
     struct data_family v6;
@@ -36,7 +37,7 @@ struct data_request {
     bool ipv6;
 };
 
-void data_call_init(struct data_call *call, int channel);
+void data_call_init(struct data_call *call, int channel, int sub);
 int data_call_start(struct data_call *call, const struct data_request *req, int *end_reason);
 void data_call_stop(struct data_call *call);
 bool data_call_poll(struct data_call *call);

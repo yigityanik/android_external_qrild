@@ -2,10 +2,14 @@
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
 #include <android/log.h>
+#include <sys/system_properties.h>
 
 #include <climits>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include <aidl/android/hardware/radio/RadioAccessFamily.h>
 
@@ -30,6 +34,16 @@ namespace sim = radio::sim;
 
 using radio::RadioIndicationType;
 using radio::RadioTechnology;
+
+static int gNumSlots = 1;
+static std::mutex gPowerLock;
+static bool gSlotPower[2] = {true, true};
+
+static int detectNumSlots() {
+    char val[PROP_VALUE_MAX] = "";
+    __system_property_get("persist.radio.multisim.config", val);
+    return strcmp(val, "dsds") == 0 ? 2 : 1;
+}
 
 static std::string mncString(int mcc, int mnc) {
     static const int three[] = {302, 310, 311, 312, 313, 314, 315, 316, 334, 338, 342, 344,
@@ -155,7 +169,8 @@ class RadioConfig : public RadioConfigBase {
         return ::ndk::ScopedAStatus::ok();
     }
     ::ndk::ScopedAStatus getNumOfLiveModems(int32_t in_serial) override {
-        if (mResp) mResp->getNumOfLiveModemsResponse(rspInfo(in_serial), 1);
+        if (mResp)
+            mResp->getNumOfLiveModemsResponse(rspInfo(in_serial), static_cast<int8_t>(gNumSlots));
         return ::ndk::ScopedAStatus::ok();
     }
     ::ndk::ScopedAStatus getPhoneCapability(int32_t in_serial) override {
@@ -163,24 +178,29 @@ class RadioConfig : public RadioConfigBase {
         cap.maxActiveData = 1;
         cap.maxActiveInternetData = 1;
         cap.isInternetLingeringSupported = false;
-        cap.logicalModemIds = {0};
+        cap.logicalModemIds = gNumSlots > 1 ? std::vector<uint8_t>{0, 1} : std::vector<uint8_t>{0};
         cap.maxActiveVoice = 1;
         if (mResp) mResp->getPhoneCapabilityResponse(rspInfo(in_serial), cap);
         return ::ndk::ScopedAStatus::ok();
     }
     ::ndk::ScopedAStatus getSimSlotsStatus(int32_t in_serial) override {
-        glue_card c;
-        config::SimSlotStatus slot;
-        config::SimPortInfo port;
-        bool present = glue_get_card(&c) == 0 && c.present;
-        slot.cardState = present ? sim::CardStatus::STATE_PRESENT : sim::CardStatus::STATE_ABSENT;
-        char iccid[64] = "";
-        if (present) glue_get_iccid(iccid, sizeof(iccid));
-        port.iccId = iccid;
-        port.logicalSlotId = 0;
-        port.portActive = true;
-        slot.portInfo = {port};
-        if (mResp) mResp->getSimSlotsStatusResponse(rspInfo(in_serial), {slot});
+        std::vector<config::SimSlotStatus> slots;
+        for (int i = 0; i < gNumSlots; i++) {
+            glue_card c;
+            config::SimSlotStatus slot;
+            config::SimPortInfo port;
+            bool present = glue_get_card(i, &c) == 0 && c.present;
+            slot.cardState =
+                    present ? sim::CardStatus::STATE_PRESENT : sim::CardStatus::STATE_ABSENT;
+            char iccid[64] = "";
+            if (present) glue_get_iccid(i, iccid, sizeof(iccid));
+            port.iccId = iccid;
+            port.logicalSlotId = i;
+            port.portActive = true;
+            slot.portInfo = {port};
+            slots.push_back(slot);
+        }
+        if (mResp) mResp->getSimSlotsStatusResponse(rspInfo(in_serial), slots);
         return ::ndk::ScopedAStatus::ok();
     }
     ::ndk::ScopedAStatus setPreferredDataModem(int32_t in_serial, int8_t in_modemId) override {
@@ -190,6 +210,8 @@ class RadioConfig : public RadioConfigBase {
 };
 
 class RadioModem : public RadioModemBase {
+    int mSlot;
+
   protected:
     void onResponseFunctionsSet() override {
         bool online = false;
@@ -200,6 +222,8 @@ class RadioModem : public RadioModemBase {
     }
 
   public:
+    explicit RadioModem(int slot) : mSlot(slot) {}
+
     ::ndk::ScopedAStatus enableModem(int32_t in_serial, bool in_on) override {
         if (mResp) mResp->enableModemResponse(rspInfo(in_serial));
         return ::ndk::ScopedAStatus::ok();
@@ -214,7 +238,7 @@ class RadioModem : public RadioModemBase {
     }
     ::ndk::ScopedAStatus getDeviceIdentity(int32_t in_serial) override {
         char imei[256] = "", svn[256] = "";
-        int rc = glue_get_ids(imei, svn, sizeof(imei));
+        int rc = glue_get_ids(mSlot, imei, svn, sizeof(imei));
         if (mResp)
             mResp->getDeviceIdentityResponse(
                     rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE), imei, svn,
@@ -223,9 +247,10 @@ class RadioModem : public RadioModemBase {
     }
     ::ndk::ScopedAStatus getImei(int32_t in_serial) override {
         char imei[256] = "", svn[256] = "";
-        int rc = glue_get_ids(imei, svn, sizeof(imei));
+        int rc = glue_get_ids(mSlot, imei, svn, sizeof(imei));
         modem::ImeiInfo info;
-        info.type = modem::ImeiInfo::ImeiType::PRIMARY;
+        info.type = mSlot == 0 ? modem::ImeiInfo::ImeiType::PRIMARY
+                               : modem::ImeiInfo::ImeiType::SECONDARY;
         info.imei = imei;
         info.svn = svn;
         if (mResp)
@@ -246,7 +271,7 @@ class RadioModem : public RadioModemBase {
                  static_cast<int32_t>(radio::RadioAccessFamily::UMTS) |
                  static_cast<int32_t>(radio::RadioAccessFamily::HSPA) |
                  static_cast<int32_t>(radio::RadioAccessFamily::LTE);
-        rc.logicalModemUuid = "com.qrild.lm0";
+        rc.logicalModemUuid = "com.qrild.lm" + std::to_string(mSlot);
         rc.status = modem::RadioCapability::STATUS_NONE;
         if (mResp) mResp->getRadioCapabilityResponse(rspInfo(in_serial), rc);
         return ::ndk::ScopedAStatus::ok();
@@ -263,9 +288,15 @@ class RadioModem : public RadioModemBase {
     }
     ::ndk::ScopedAStatus setRadioPower(int32_t in_serial, bool in_powerOn, bool in_forEmergencyCall,
                                        bool in_preferredForEmergencyCall) override {
-        int rc = glue_set_online(in_powerOn);
-        ALOGI("setRadioPower(%d): %d", in_powerOn, rc);
-        if (!rc && in_powerOn) glue_set_mode_pref_lte();
+        int rc = 0;
+        {
+            std::lock_guard<std::mutex> lock(gPowerLock);
+            if (mSlot >= 0 && mSlot < 2) gSlotPower[mSlot] = in_powerOn;
+            bool anyOn = gSlotPower[0] || (gNumSlots > 1 && gSlotPower[1]);
+            rc = glue_set_online(anyOn);
+        }
+        ALOGI("slot%d setRadioPower(%d): %d", mSlot + 1, in_powerOn, rc);
+        if (!rc && in_powerOn) glue_set_mode_pref_lte(mSlot);
         if (mResp)
             mResp->setRadioPowerResponse(rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE));
         if (!rc && mInd)
@@ -282,10 +313,14 @@ static RadioError pinError(int rc) {
 }
 
 class RadioSim : public RadioSimBase {
+    int mSlot;
+
   protected:
     void onResponseFunctionsSet() override { simChanged(); }
 
   public:
+    explicit RadioSim(int slot) : mSlot(slot) {}
+
     void simChanged() {
         if (mInd) mInd->simStatusChanged(RadioIndicationType::UNSOLICITED);
     }
@@ -300,7 +335,8 @@ class RadioSim : public RadioSimBase {
         int locked = 0;
         if (in_facility == "SC") {
             glue_card c;
-            if (glue_get_card(&c) == 0 && c.present && (c.pin1_state == 1 || c.pin1_state == 2))
+            if (glue_get_card(mSlot, &c) == 0 && c.present &&
+                (c.pin1_state == 1 || c.pin1_state == 2))
                 locked = 1;
         }
         if (mResp) mResp->getFacilityLockForAppResponse(rspInfo(in_serial), locked);
@@ -315,7 +351,7 @@ class RadioSim : public RadioSimBase {
             return ::ndk::ScopedAStatus::ok();
         }
         int retries = -1;
-        int rc = glue_set_pin_protection(1, in_lockState, in_password.c_str(), &retries);
+        int rc = glue_set_pin_protection(mSlot, 1, in_lockState, in_password.c_str(), &retries);
         if (mResp) mResp->setFacilityLockForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
         simChanged();
         return ::ndk::ScopedAStatus::ok();
@@ -323,8 +359,8 @@ class RadioSim : public RadioSimBase {
     ::ndk::ScopedAStatus supplyIccPinForApp(int32_t in_serial, const std::string& in_pin,
                                             const std::string& in_aid) override {
         int retries = -1;
-        int rc = glue_verify_pin(1, in_pin.c_str(), &retries);
-        ALOGI("supplyIccPinForApp: rc=%d retries=%d", rc, retries);
+        int rc = glue_verify_pin(mSlot, 1, in_pin.c_str(), &retries);
+        ALOGI("slot%d supplyIccPinForApp: rc=%d retries=%d", mSlot + 1, rc, retries);
         if (mResp) mResp->supplyIccPinForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
         simChanged();
         return ::ndk::ScopedAStatus::ok();
@@ -332,7 +368,7 @@ class RadioSim : public RadioSimBase {
     ::ndk::ScopedAStatus supplyIccPin2ForApp(int32_t in_serial, const std::string& in_pin2,
                                              const std::string& in_aid) override {
         int retries = -1;
-        int rc = glue_verify_pin(2, in_pin2.c_str(), &retries);
+        int rc = glue_verify_pin(mSlot, 2, in_pin2.c_str(), &retries);
         if (mResp) mResp->supplyIccPin2ForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
         simChanged();
         return ::ndk::ScopedAStatus::ok();
@@ -341,7 +377,7 @@ class RadioSim : public RadioSimBase {
                                             const std::string& in_pin,
                                             const std::string& in_aid) override {
         int retries = -1;
-        int rc = glue_unblock_pin(1, in_puk.c_str(), in_pin.c_str(), &retries);
+        int rc = glue_unblock_pin(mSlot, 1, in_puk.c_str(), in_pin.c_str(), &retries);
         if (mResp) mResp->supplyIccPukForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
         simChanged();
         return ::ndk::ScopedAStatus::ok();
@@ -350,7 +386,7 @@ class RadioSim : public RadioSimBase {
                                              const std::string& in_pin2,
                                              const std::string& in_aid) override {
         int retries = -1;
-        int rc = glue_unblock_pin(2, in_puk2.c_str(), in_pin2.c_str(), &retries);
+        int rc = glue_unblock_pin(mSlot, 2, in_puk2.c_str(), in_pin2.c_str(), &retries);
         if (mResp) mResp->supplyIccPuk2ForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
         simChanged();
         return ::ndk::ScopedAStatus::ok();
@@ -359,7 +395,7 @@ class RadioSim : public RadioSimBase {
                                             const std::string& in_newPin,
                                             const std::string& in_aid) override {
         int retries = -1;
-        int rc = glue_change_pin(1, in_oldPin.c_str(), in_newPin.c_str(), &retries);
+        int rc = glue_change_pin(mSlot, 1, in_oldPin.c_str(), in_newPin.c_str(), &retries);
         if (mResp) mResp->changeIccPinForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
         simChanged();
         return ::ndk::ScopedAStatus::ok();
@@ -368,7 +404,7 @@ class RadioSim : public RadioSimBase {
                                              const std::string& in_newPin2,
                                              const std::string& in_aid) override {
         int retries = -1;
-        int rc = glue_change_pin(2, in_oldPin2.c_str(), in_newPin2.c_str(), &retries);
+        int rc = glue_change_pin(mSlot, 2, in_oldPin2.c_str(), in_newPin2.c_str(), &retries);
         if (mResp) mResp->changeIccPin2ForAppResponse(rspInfo(in_serial, pinError(rc)), retries);
         simChanged();
         return ::ndk::ScopedAStatus::ok();
@@ -376,7 +412,7 @@ class RadioSim : public RadioSimBase {
     ::ndk::ScopedAStatus getIccCardStatus(int32_t in_serial) override {
         glue_card c;
         sim::CardStatus cs;
-        int rc = glue_get_card(&c);
+        int rc = glue_get_card(mSlot, &c);
 
         cs.cardState = (!rc && c.present) ? sim::CardStatus::STATE_PRESENT : sim::CardStatus::STATE_ABSENT;
         cs.universalPinState = static_cast<sim::PinState>(c.upin_state);
@@ -385,11 +421,11 @@ class RadioSim : public RadioSimBase {
         cs.imsSubscriptionAppIndex = -1;
         if (cs.cardState == sim::CardStatus::STATE_PRESENT) {
             char iccid[64] = "";
-            glue_get_iccid(iccid, sizeof(iccid));
+            glue_get_iccid(mSlot, iccid, sizeof(iccid));
             cs.iccid = iccid;
-            ALOGI("iccid %s", iccid);
+            ALOGI("slot%d iccid %s", mSlot + 1, iccid);
         }
-        cs.slotMap.physicalSlotId = 0;
+        cs.slotMap.physicalSlotId = mSlot;
         cs.slotMap.portId = 0;
 
         if (cs.cardState == sim::CardStatus::STATE_PRESENT && c.app_type) {
@@ -419,7 +455,7 @@ class RadioSim : public RadioSimBase {
     }
     ::ndk::ScopedAStatus getImsiForApp(int32_t in_serial, const std::string& in_aid) override {
         char imsi[256] = "";
-        int rc = glue_get_imsi(imsi, sizeof(imsi));
+        int rc = glue_get_imsi(mSlot, imsi, sizeof(imsi));
         if (mResp)
             mResp->getImsiForAppResponse(
                     rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE), imsi);
@@ -432,6 +468,7 @@ class RadioSim : public RadioSimBase {
 };
 
 class RadioNetwork : public RadioNetworkBase {
+    int mSlot;
     int32_t mAllowedTypes = 0;
 
   protected:
@@ -441,12 +478,14 @@ class RadioNetwork : public RadioNetworkBase {
     }
 
   public:
+    explicit RadioNetwork(int slot) : mSlot(slot) {}
+
     void servingChanged() {
         if (mInd) mInd->networkStateChanged(RadioIndicationType::UNSOLICITED);
     }
     void signalChanged() {
         glue_signal s;
-        if (mInd && glue_get_signal(&s) == 0)
+        if (mInd && glue_get_signal(mSlot, &s) == 0)
             mInd->currentSignalStrength(RadioIndicationType::UNSOLICITED, makeSignal(s));
     }
     ::ndk::ScopedAStatus getAllowedNetworkTypesBitmap(int32_t in_serial) override {
@@ -465,7 +504,7 @@ class RadioNetwork : public RadioNetworkBase {
     }
     ::ndk::ScopedAStatus getDataRegistrationState(int32_t in_serial) override {
         glue_serving s;
-        int rc = glue_get_serving(&s);
+        int rc = glue_get_serving(mSlot, &s);
         if (mResp)
             mResp->getDataRegistrationStateResponse(
                     rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE), makeRegState(s));
@@ -473,7 +512,7 @@ class RadioNetwork : public RadioNetworkBase {
     }
     ::ndk::ScopedAStatus getVoiceRegistrationState(int32_t in_serial) override {
         glue_serving s;
-        int rc = glue_get_serving(&s);
+        int rc = glue_get_serving(mSlot, &s);
         if (mResp)
             mResp->getVoiceRegistrationStateResponse(
                     rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE), makeRegState(s));
@@ -485,7 +524,7 @@ class RadioNetwork : public RadioNetworkBase {
     }
     ::ndk::ScopedAStatus getOperator(int32_t in_serial) override {
         glue_serving s;
-        int rc = glue_get_serving(&s);
+        int rc = glue_get_serving(mSlot, &s);
         std::string numeric;
         if (!rc && s.reg_state == 1 && s.plmn_valid)
             numeric = mccString(s.mcc) + mncString(s.mcc, s.mnc);
@@ -498,7 +537,7 @@ class RadioNetwork : public RadioNetworkBase {
     }
     ::ndk::ScopedAStatus getSignalStrength(int32_t in_serial) override {
         glue_signal s;
-        int rc = glue_get_signal(&s);
+        int rc = glue_get_signal(mSlot, &s);
         if (mResp)
             mResp->getSignalStrengthResponse(
                     rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE), makeSignal(s));
@@ -551,13 +590,15 @@ static std::vector<uint8_t> hexToBytes(const std::string& hex) {
 }
 
 class RadioMessaging : public RadioMessagingBase {
+    int mSlot;
+
     ::ndk::ScopedAStatus doSend(int32_t serial, const messaging::GsmSmsMessage& m, bool more) {
         std::vector<uint8_t> raw = m.smscPdu.empty() ? std::vector<uint8_t>{0} : hexToBytes(m.smscPdu);
         std::vector<uint8_t> tpdu = hexToBytes(m.pdu);
         raw.insert(raw.end(), tpdu.begin(), tpdu.end());
 
         int ref = 0, cause = -1;
-        int rc = glue_sms_send(raw.data(), raw.size(), &ref, &cause);
+        int rc = glue_sms_send(mSlot, raw.data(), raw.size(), &ref, &cause);
         messaging::SendSmsResult res;
         res.messageRef = ref;
         res.errorCode = rc ? cause : -1;
@@ -573,6 +614,8 @@ class RadioMessaging : public RadioMessagingBase {
     }
 
   public:
+    explicit RadioMessaging(int slot) : mSlot(slot) {}
+
     void newSms(const uint8_t* pdu, int len) {
         if (mInd)
             mInd->newSms(RadioIndicationType::UNSOLICITED, std::vector<uint8_t>(pdu, pdu + len));
@@ -586,7 +629,7 @@ class RadioMessaging : public RadioMessagingBase {
     }
     ::ndk::ScopedAStatus acknowledgeLastIncomingGsmSms(
             int32_t in_serial, bool in_success, messaging::SmsAcknowledgeFailCause in_cause) override {
-        int rc = glue_sms_ack(in_success);
+        int rc = glue_sms_ack(mSlot, in_success);
         if (mResp)
             mResp->acknowledgeLastIncomingGsmSmsResponse(
                     rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE));
@@ -594,7 +637,7 @@ class RadioMessaging : public RadioMessagingBase {
     }
     ::ndk::ScopedAStatus getSmscAddress(int32_t in_serial) override {
         char smsc[64];
-        int rc = glue_get_smsc(smsc, sizeof(smsc));
+        int rc = glue_get_smsc(mSlot, smsc, sizeof(smsc));
         if (mResp)
             mResp->getSmscAddressResponse(rspInfo(in_serial, rc ? RadioError::MODEM_ERR : RadioError::NONE),
                                           smsc);
@@ -623,24 +666,24 @@ class RadioVoice : public RadioVoiceBase {
     }
 };
 
-static std::shared_ptr<RadioSim> gSim;
-static std::shared_ptr<RadioNetwork> gNetwork;
-static std::shared_ptr<RadioMessaging> gMessaging;
+static std::shared_ptr<RadioSim> gSim[2];
+static std::shared_ptr<RadioNetwork> gNetwork[2];
+static std::shared_ptr<RadioMessaging> gMessaging[2];
 
-static void onNewSms(const uint8_t* pdu, int len) {
-    if (gMessaging) gMessaging->newSms(pdu, len);
+static void onNewSms(int slot, const uint8_t* pdu, int len) {
+    if (slot >= 0 && slot < 2 && gMessaging[slot]) gMessaging[slot]->newSms(pdu, len);
 }
 
-static void onServing() {
-    if (gNetwork) gNetwork->servingChanged();
+static void onServing(int slot) {
+    if (slot >= 0 && slot < 2 && gNetwork[slot]) gNetwork[slot]->servingChanged();
 }
 
-static void onSignal() {
-    if (gNetwork) gNetwork->signalChanged();
+static void onSignal(int slot) {
+    if (slot >= 0 && slot < 2 && gNetwork[slot]) gNetwork[slot]->signalChanged();
 }
 
-static void onSim() {
-    if (gSim) gSim->simChanged();
+static void onSim(int slot) {
+    if (slot >= 0 && slot < 2 && gSim[slot]) gSim[slot]->simChanged();
 }
 
 template <typename T>
@@ -653,25 +696,38 @@ static void addService(const std::shared_ptr<T>& svc, const std::string& instanc
 int main() {
     static const glue_callbacks cb = {onServing, onSignal, onSim, onNewSms};
 
-    ABinderProcess_setThreadPoolMaxThreadCount(4);
-    ALOGI("starting, waiting for the modem");
-    glue_init(&cb);
+    gNumSlots = detectNumSlots();
+    ABinderProcess_setThreadPoolMaxThreadCount(8);
+    ALOGI("starting (%d slot%s), waiting for the modem", gNumSlots, gNumSlots > 1 ? "s" : "");
+    glue_init(&cb, gNumSlots);
 
     auto cfg = ndk::SharedRefBase::make<RadioConfig>();
-    auto mdm = ndk::SharedRefBase::make<RadioModem>();
-    gSim = ndk::SharedRefBase::make<RadioSim>();
-    gNetwork = ndk::SharedRefBase::make<RadioNetwork>();
-    auto data = ndk::SharedRefBase::make<RadioData>();
-    gMessaging = ndk::SharedRefBase::make<RadioMessaging>();
-    auto voice = ndk::SharedRefBase::make<RadioVoice>();
-
     addService(cfg, "default");
-    addService(mdm, "slot1");
-    addService(gSim, "slot1");
-    addService(gNetwork, "slot1");
-    addService(data, "slot1");
-    addService(gMessaging, "slot1");
-    addService(voice, "slot1");
+
+    std::vector<std::shared_ptr<RadioModem>> modems;
+    std::vector<std::shared_ptr<RadioData>> datas;
+    std::vector<std::shared_ptr<RadioVoice>> voices;
+
+    for (int i = 0; i < gNumSlots; i++) {
+        std::string slot = "slot" + std::to_string(i + 1);
+        auto mdm = ndk::SharedRefBase::make<RadioModem>(i);
+        gSim[i] = ndk::SharedRefBase::make<RadioSim>(i);
+        gNetwork[i] = ndk::SharedRefBase::make<RadioNetwork>(i);
+        auto data = ndk::SharedRefBase::make<RadioData>(i);
+        gMessaging[i] = ndk::SharedRefBase::make<RadioMessaging>(i);
+        auto voice = ndk::SharedRefBase::make<RadioVoice>();
+
+        addService(mdm, slot);
+        addService(gSim[i], slot);
+        addService(gNetwork[i], slot);
+        addService(data, slot);
+        addService(gMessaging[i], slot);
+        addService(voice, slot);
+
+        modems.push_back(mdm);
+        datas.push_back(data);
+        voices.push_back(voice);
+    }
 
     ABinderProcess_startThreadPool();
     ABinderProcess_joinThreadPool();

@@ -33,6 +33,7 @@
 #define WDS_SET_IP_FAMILY 0x004d
 #define WDS_BIND_DATA_PORT 0x0089
 #define WDS_BIND_MUX_DATA_PORT 0x00a2
+#define WDS_BIND_SUBSCRIPTION 0x00af
 #define WDA_SET_DATA_FORMAT 0x0020
 #define DPM_OPEN_PORT 0x0020
 
@@ -456,8 +457,8 @@ static int get_settings(struct data_family *f, bool v6)
     return f->address[0] ? 0 : -ENODATA;
 }
 
-static int family_start(struct data_family *f, int channel, bool ipa, const struct data_request *d,
-                        bool v6, int *end_reason)
+static int family_start(struct data_family *f, int channel, int sub, bool ipa,
+                        const struct data_request *d, bool v6, int *end_reason)
 {
     struct msg req, resp;
     const uint8_t *p;
@@ -465,6 +466,12 @@ static int family_start(struct data_family *f, int channel, bool ipa, const stru
 
     if (rc)
         return rc;
+
+    msg_init(&req, WDS_BIND_SUBSCRIPTION);
+    msg_add32(&req, 0x01, (uint32_t)sub);
+    rc = transact(f, &req, &resp, 5000);
+    if (rc)
+        LOG("bind subscription %d: %d", sub, rc);
 
     if (ipa) {
         uint8_t ep[8];
@@ -543,10 +550,11 @@ static void family_stop(struct data_family *f)
     family_close(f);
 }
 
-void data_call_init(struct data_call *call, int channel)
+void data_call_init(struct data_call *call, int channel, int sub)
 {
     memset(call, 0, sizeof(*call));
     call->channel = channel;
+    call->sub = sub;
     snprintf(call->ifname, sizeof(call->ifname), "wwan%d", channel);
     call->v4.sock = -1;
     call->v6.sock = -1;
@@ -563,9 +571,9 @@ int data_call_start(struct data_call *call, const struct data_request *req, int 
     set_data_format(ipa);
     link_set(call, true);
     if (req->ipv4)
-        rc4 = family_start(&call->v4, call->channel, ipa, req, false, end_reason);
+        rc4 = family_start(&call->v4, call->channel, call->sub, ipa, req, false, end_reason);
     if (req->ipv6)
-        rc6 = family_start(&call->v6, call->channel, ipa, req, true, end_reason);
+        rc6 = family_start(&call->v6, call->channel, call->sub, ipa, req, true, end_reason);
     call->active = !rc4 || !rc6;
     if (call->active)
         return 0;

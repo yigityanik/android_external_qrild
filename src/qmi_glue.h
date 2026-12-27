@@ -55,32 +55,32 @@ struct glue_card {
 };
 
 struct glue_callbacks {
-    void (*serving_changed)(void);
-    void (*signal_changed)(void);
-    void (*sim_changed)(void);
-    void (*new_sms)(const uint8_t *pdu, int len);
+    void (*serving_changed)(int slot);
+    void (*signal_changed)(int slot);
+    void (*sim_changed)(int slot);
+    void (*new_sms)(int slot, const uint8_t *pdu, int len);
 };
 
-int glue_init(const struct glue_callbacks *cb);
+int glue_init(const struct glue_callbacks *cb, int num_slots);
 int glue_set_online(bool online);
 int glue_get_online(bool *online);
-int glue_set_mode_pref_lte(void);
-int glue_get_ids(char *imei, char *imeisv, int len);
+int glue_set_mode_pref_lte(int slot);
+int glue_get_ids(int slot, char *imei, char *imeisv, int len);
 int glue_get_revision(char *rev, int len);
-int glue_get_imsi(char *imsi, int len);
-int glue_get_iccid(char *iccid, int len);
+int glue_get_imsi(int slot, char *imsi, int len);
+int glue_get_iccid(int slot, char *iccid, int len);
 int glue_get_msisdn(char *msisdn, int len);
-int glue_get_signal(struct glue_signal *s);
-int glue_get_serving(struct glue_serving *s);
-int glue_get_card(struct glue_card *c);
-int glue_verify_pin(int pin_id, const char *pin, int *retries);
-int glue_unblock_pin(int pin_id, const char *puk, const char *new_pin, int *retries);
-int glue_change_pin(int pin_id, const char *old_pin, const char *new_pin, int *retries);
-int glue_set_pin_protection(int pin_id, bool enable, const char *pin, int *retries);
-int glue_sms_send(const uint8_t *pdu, int len, int *message_ref, int *cause);
-int glue_sms_ack(bool success);
-int glue_get_smsc(char *smsc, int len);
-int glue_get_plmn_name(int mcc, int mnc, char *long_name, char *short_name, int len);
+int glue_get_signal(int slot, struct glue_signal *s);
+int glue_get_serving(int slot, struct glue_serving *s);
+int glue_get_card(int slot, struct glue_card *c);
+int glue_verify_pin(int slot, int pin_id, const char *pin, int *retries);
+int glue_unblock_pin(int slot, int pin_id, const char *puk, const char *new_pin, int *retries);
+int glue_change_pin(int slot, int pin_id, const char *old_pin, const char *new_pin, int *retries);
+int glue_set_pin_protection(int slot, int pin_id, bool enable, const char *pin, int *retries);
+int glue_sms_send(int slot, const uint8_t *pdu, int len, int *message_ref, int *cause);
+int glue_sms_ack(int slot, bool success);
+int glue_get_smsc(int slot, char *smsc, int len);
+int glue_get_plmn_name(int slot, int mcc, int mnc, char *long_name, char *short_name, int len);
 
 #ifdef __cplusplus
 }

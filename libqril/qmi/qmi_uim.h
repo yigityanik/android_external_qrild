@@ -38,6 +38,7 @@ extern struct qmi_elem_info uim_pin_resp_ei[];
 #define QMI_UIM_GET_SLOT_STATUS 71
 #define QMI_UIM_SLOT_STATUS_IND 72
 #define QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING 0
+#define QMI_UIM_SESSION_TYPE_SECONDARY_GW_PROVISIONING 2
 
 enum QmiUimCardState {
 	QMI_UIM_CARD_STATE_ABSENT = 0,

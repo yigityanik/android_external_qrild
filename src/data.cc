@@ -14,8 +14,8 @@ using radio::RadioIndicationType;
 
 static constexpr int32_t kActive = 2;
 
-RadioData::RadioData() {
-    for (int i = 0; i < kMaxCalls; i++) data_call_init(&mCalls[i], i);
+RadioData::RadioData(int slot) : mSlot(slot) {
+    for (int i = 0; i < kMaxCalls; i++) data_call_init(&mCalls[i], mSlot * kMaxCalls + i, mSlot);
     mMonitor = std::thread(&RadioData::monitor, this);
     mMonitor.detach();
 }
@@ -128,8 +128,10 @@ void RadioData::onResponseFunctionsSet() {
     std::vector<data::SetupDataCallResult> list;
     {
         std::lock_guard<std::mutex> lock(mLock);
-        if (in_cid >= 0 && in_cid < kMaxCalls && mCalls[in_cid].active)
-            data_call_stop(&mCalls[in_cid]);
+        for (int i = 0; i < kMaxCalls; i++) {
+            if (mCalls[i].active && mCalls[i].channel == in_cid)
+                data_call_stop(&mCalls[i]);
+        }
         list = callList();
     }
     if (mResp) mResp->deactivateDataCallResponse(rspInfo(in_serial));

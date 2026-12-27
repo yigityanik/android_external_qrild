@@ -8,8 +8,9 @@
 #include "gen/data_base.h"
 
 class RadioData : public RadioDataBase {
-    static constexpr int kMaxCalls = 4;
+    static constexpr int kMaxCalls = 2;
 
+    int mSlot;
     std::mutex mLock;
     data_call mCalls[kMaxCalls];
     std::string mApn[kMaxCalls];
@@ -22,7 +23,7 @@ class RadioData : public RadioDataBase {
     void onResponseFunctionsSet() override;
 
   public:
-    RadioData();
+    explicit RadioData(int slot);
 
     ::ndk::ScopedAStatus setupDataCall(
             int32_t in_serial, ::aidl::android::hardware::radio::AccessNetwork in_accessNetwork,
