@@ -37,7 +37,7 @@ struct wms_transfer_route_mt_message {
 	uint8_t ack_indicator;
 	uint32_t transaction_id;
 	uint8_t format;
-	uint16_t data_len;
+	uint32_t data_len;
 	uint8_t data[256];
 };
 
@@ -50,7 +50,7 @@ struct wms_route {
 
 struct wms_raw_message {
 	uint8_t format;
-	uint16_t data_len;
+	uint32_t data_len;
 	uint8_t data[256];
 };
 
@@ -62,7 +62,7 @@ struct wms_ack_information {
 
 struct wms_smsc_address {
 	uint8_t type[3];
-	uint8_t address_len;
+	uint32_t address_len;
 	uint8_t address[32];
 };
 
@@ -120,7 +120,7 @@ struct wms_send_ack_req { // 0x0037
 	struct qmi_message_header hdr;
 	struct wms_ack_information information;  // 0x01
 	bool failure_cause_valid;
-	uint8_t failure_cause;  // 0x10
+	uint32_t failure_cause;  // 0x10
 };
 
 struct wms_send_ack_resp { // 0x0037

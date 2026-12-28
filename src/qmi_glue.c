@@ -322,6 +322,7 @@ static void handle_wms_event(int slot, struct qmi_header *hdr, size_t len)
 	struct wms_event_report_ind *ind = WMS_EVENT_REPORT_IND_NEW;
 	int rc;
 
+	memset((char *)ind + sizeof(ind->hdr), 0, sizeof(*ind) - sizeof(ind->hdr));
 	rc = qmi_decode_message2(hdr, len, &ind->hdr);
 	if (rc < 0 || !ind->transfer_route_valid) {
 		log_error("WMS event report without a transferred message (%d)", rc);
@@ -331,10 +332,11 @@ static void handle_wms_event(int slot, struct qmi_header *hdr, size_t len)
 
 	sms_transaction_id[slot] = ind->transfer_route.transaction_id;
 	sms_needs_ack[slot] = ind->transfer_route.ack_indicator == 0;
-	log_info("slot%d new SMS: %u bytes, transaction %u, ack %d", slot + 1,
-		 ind->transfer_route.data_len, sms_transaction_id[slot], sms_needs_ack[slot]);
+	log_info("slot%d new SMS: fmt %u, %u bytes, transaction %u, ack %d", slot + 1,
+		 ind->transfer_route.format, ind->transfer_route.data_len,
+		 sms_transaction_id[slot], sms_needs_ack[slot]);
 	if (callbacks.new_sms)
-		callbacks.new_sms(slot, ind->transfer_route.data, ind->transfer_route.data_len);
+		callbacks.new_sms(slot, ind->transfer_route.data, (int)ind->transfer_route.data_len);
 	free(ind);
 }
 
@@ -499,12 +501,13 @@ static int register_uim_indications(void)
 
 static void init_secondary_sub(void)
 {
-	uint32_t sub1_u32 = 1;
+	uint32_t dms_sub2 = 2;
+	uint32_t wms_sub2 = 1;
 	uint8_t sub1_u8 = 1;
 	int rc;
 
 	if (sub_open(&sub1_dms, QMI_SERVICE_DMS) == 0) {
-		rc = sub_bind(&sub1_dms, QMI_DMS_BIND_SUBSCRIPTION, &sub1_u32, sizeof(sub1_u32));
+		rc = sub_bind(&sub1_dms, QMI_DMS_BIND_SUBSCRIPTION, &dms_sub2, sizeof(dms_sub2));
 		log_info("sub1 DMS bind: %d", rc);
 	}
 	if (sub_open(&sub1_nas, QMI_SERVICE_NAS) == 0) {
@@ -522,7 +525,7 @@ static void init_secondary_sub(void)
 			log_error("slot2 failed to register NAS indications: %d", rc);
 	}
 	if (sub_open(&sub1_wms, QMI_SERVICE_WMS) == 0) {
-		rc = sub_bind(&sub1_wms, QMI_WMS_BIND_SUBSCRIPTION, &sub1_u8, sizeof(sub1_u8));
+		rc = sub_bind(&sub1_wms, QMI_WMS_BIND_SUBSCRIPTION, &wms_sub2, sizeof(wms_sub2));
 		log_info("sub1 WMS bind: %d", rc);
 		if (!rc)
 			setup_sms(1);
@@ -1181,7 +1184,7 @@ int glue_sms_ack(int slot, bool success)
 	req->information.success = success;
 	if (!success) {
 		req->failure_cause_valid = true;
-		req->failure_cause = 0;
+		req->failure_cause = 3;
 	}
 	rc = send_ack_sync(s, &req->hdr);
 	sms_needs_ack[s] = false;

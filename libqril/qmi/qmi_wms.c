@@ -357,9 +357,9 @@ struct qmi_elem_info wms_send_ack_req_ei[] = {
 		.offset = offsetof(struct wms_send_ack_req, failure_cause_valid),
 	},
 	{
-		.data_type = QMI_UNSIGNED_1_BYTE,
+		.data_type = QMI_UNSIGNED_4_BYTE,
 		.elem_len = 1,
-		.elem_size = sizeof(uint8_t),
+		.elem_size = sizeof(uint32_t),
 		.tlv_type = 16,
 		.offset = offsetof(struct wms_send_ack_req, failure_cause),
 	},
