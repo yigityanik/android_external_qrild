@@ -67,6 +67,7 @@ cc_binary {
         "src/data_call.c",
         "src/qmi_glue.c",
         "src/radio.cc",
+        "src/voice.c",
     ],
     local_include_dirs: ["src"],
     static_libs: [

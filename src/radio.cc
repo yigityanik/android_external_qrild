@@ -15,12 +15,14 @@
 
 #include "gen/config_base.h"
 #include "data.h"
+#include "data_call.h"
 #include "gen/messaging_base.h"
 #include "gen/modem_base.h"
 #include "gen/network_base.h"
 #include "gen/sim_base.h"
 #include "gen/voice_base.h"
 #include "qmi_glue.h"
+#include "voice.h"
 
 #define LOG_TAG "qrild"
 #define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -31,6 +33,7 @@ namespace config = radio::config;
 namespace modem = radio::modem;
 namespace network = radio::network;
 namespace sim = radio::sim;
+namespace voice = radio::voice;
 
 using radio::RadioIndicationType;
 using radio::RadioTechnology;
@@ -659,9 +662,175 @@ class RadioMessaging : public RadioMessagingBase {
 };
 
 class RadioVoice : public RadioVoiceBase {
+    int mSlot;
+
+    static RadioError voiceErr(int rc) {
+        return rc ? RadioError::MODEM_ERR : RadioError::NONE;
+    }
+
   public:
+    explicit RadioVoice(int slot) : mSlot(slot) {}
+
+    void callStateChanged() {
+        if (mInd) mInd->callStateChanged(RadioIndicationType::UNSOLICITED);
+    }
+
+    void onUssd(int mode, const char* msg) {
+        if (mInd)
+            mInd->onUssd(RadioIndicationType::UNSOLICITED,
+                         static_cast<voice::UssdModeType>(mode), msg ? msg : "");
+    }
+
     ::ndk::ScopedAStatus getCurrentCalls(int32_t in_serial) override {
-        if (mResp) mResp->getCurrentCallsResponse(rspInfo(in_serial), {});
+        voice_call raw[VOICE_MAX_CALLS];
+        int n = voice_get_calls(mSlot, raw, VOICE_MAX_CALLS);
+        std::vector<voice::Call> calls;
+        calls.reserve(n);
+        for (int i = 0; i < n; i++) {
+            voice::Call c;
+            c.state = raw[i].state;
+            c.index = raw[i].id;
+            c.toa = raw[i].number[0] == '+' ? 145 : 129;
+            c.isMpty = raw[i].is_mpty;
+            c.isMT = raw[i].is_mt;
+            c.als = static_cast<int8_t>(raw[i].als);
+            c.isVoice = raw[i].is_voice;
+            c.isVoicePrivacy = false;
+            c.number = raw[i].number;
+            c.numberPresentation = raw[i].num_pres;
+            c.namePresentation = voice::Call::PRESENTATION_UNKNOWN;
+            c.audioQuality = voice::AudioQuality::UNSPECIFIED;
+            calls.push_back(std::move(c));
+        }
+        if (mResp) mResp->getCurrentCallsResponse(rspInfo(in_serial), calls);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus dial(int32_t in_serial, const voice::Dial& in_dialInfo) override {
+        int rc = voice_dial(mSlot, in_dialInfo.address.c_str(), false);
+        if (mResp) mResp->dialResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus emergencyDial(
+            int32_t in_serial, const voice::Dial& in_dialInfo, int32_t,
+            const std::vector<std::string>&, voice::EmergencyCallRouting, bool, bool) override {
+        int rc = voice_dial(mSlot, in_dialInfo.address.c_str(), true);
+        if (mResp) mResp->emergencyDialResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus acceptCall(int32_t in_serial) override {
+        int rc = voice_answer(mSlot);
+        if (mResp) mResp->acceptCallResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus hangup(int32_t in_serial, int32_t in_gsmIndex) override {
+        int rc = voice_hangup(mSlot, in_gsmIndex);
+        if (mResp) mResp->hangupConnectionResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus rejectCall(int32_t in_serial) override {
+        int rc = voice_reject(mSlot);
+        if (mResp) mResp->rejectCallResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus hangupWaitingOrBackground(int32_t in_serial) override {
+        int rc = voice_hangup_waiting_or_bg(mSlot);
+        if (mResp) mResp->hangupWaitingOrBackgroundResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus hangupForegroundResumeBackground(int32_t in_serial) override {
+        int rc = voice_hangup_fg_resume_bg(mSlot);
+        if (mResp)
+            mResp->hangupForegroundResumeBackgroundResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus switchWaitingOrHoldingAndActive(int32_t in_serial) override {
+        int rc = voice_switch_calls(mSlot);
+        if (mResp) mResp->switchWaitingOrHoldingAndActiveResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus separateConnection(int32_t in_serial, int32_t in_gsmIndex) override {
+        int rc = voice_separate(mSlot, in_gsmIndex);
+        if (mResp) mResp->separateConnectionResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus conference(int32_t in_serial) override {
+        int rc = voice_conference(mSlot);
+        if (mResp) mResp->conferenceResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getLastCallFailCause(int32_t in_serial) override {
+        voice::LastCallFailCauseInfo info;
+        info.causeCode = static_cast<voice::LastCallFailCause>(voice_get_last_fail_cause(mSlot));
+        if (mResp) mResp->getLastCallFailCauseResponse(rspInfo(in_serial), info);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setMute(int32_t in_serial, bool in_enable) override {
+        voice_set_mute(mSlot, in_enable);
+        if (mResp) mResp->setMuteResponse(rspInfo(in_serial));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getMute(int32_t in_serial) override {
+        if (mResp) mResp->getMuteResponse(rspInfo(in_serial), voice_get_mute(mSlot));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus sendDtmf(int32_t in_serial, const std::string& in_s) override {
+        int rc = voice_send_dtmf(mSlot, in_s.c_str());
+        if (mResp) mResp->sendDtmfResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus sendBurstDtmf(int32_t in_serial, const std::string& in_dtmf, int32_t,
+                                       int32_t) override {
+        int rc = voice_send_dtmf(mSlot, in_dtmf.c_str());
+        if (mResp) mResp->sendBurstDtmfResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus startDtmf(int32_t in_serial, const std::string& in_s) override {
+        int rc = voice_start_dtmf(mSlot, in_s.empty() ? '\0' : in_s[0]);
+        if (mResp) mResp->startDtmfResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus stopDtmf(int32_t in_serial) override {
+        int rc = voice_stop_dtmf(mSlot);
+        if (mResp) mResp->stopDtmfResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus sendUssd(int32_t in_serial, const std::string& in_ussd) override {
+        int rc = voice_send_ussd(mSlot, in_ussd.c_str());
+        if (mResp) mResp->sendUssdResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus cancelPendingUssd(int32_t in_serial) override {
+        int rc = voice_cancel_ussd(mSlot);
+        if (mResp) mResp->cancelPendingUssdResponse(rspInfo(in_serial, voiceErr(rc)));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getTtyMode(int32_t in_serial) override {
+        if (mResp) mResp->getTtyModeResponse(rspInfo(in_serial), voice::TtyMode::OFF);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setTtyMode(int32_t in_serial, voice::TtyMode) override {
+        if (mResp) mResp->setTtyModeResponse(rspInfo(in_serial));
         return ::ndk::ScopedAStatus::ok();
     }
 };
@@ -669,6 +838,15 @@ class RadioVoice : public RadioVoiceBase {
 static std::shared_ptr<RadioSim> gSim[2];
 static std::shared_ptr<RadioNetwork> gNetwork[2];
 static std::shared_ptr<RadioMessaging> gMessaging[2];
+static std::shared_ptr<RadioVoice> gVoice[2];
+
+static void onCallStateChanged(int slot) {
+    if (slot >= 0 && slot < 2 && gVoice[slot]) gVoice[slot]->callStateChanged();
+}
+
+static void onUssd(int slot, int mode, const char* msg) {
+    if (slot >= 0 && slot < 2 && gVoice[slot]) gVoice[slot]->onUssd(mode, msg);
+}
 
 static void onNewSms(int slot, const uint8_t* pdu, int len) {
     if (slot >= 0 && slot < 2 && gMessaging[slot]) gMessaging[slot]->newSms(pdu, len);
@@ -695,18 +873,20 @@ static void addService(const std::shared_ptr<T>& svc, const std::string& instanc
 
 int main() {
     static const glue_callbacks cb = {onServing, onSignal, onSim, onNewSms};
+    static const voice_callbacks vcb = {onCallStateChanged, onUssd};
 
     gNumSlots = detectNumSlots();
     ABinderProcess_setThreadPoolMaxThreadCount(8);
     ALOGI("starting (%d slot%s), waiting for the modem", gNumSlots, gNumSlots > 1 ? "s" : "");
     glue_init(&cb, gNumSlots);
+    data_call_prepare();
+    voice_init(&vcb, gNumSlots);
 
     auto cfg = ndk::SharedRefBase::make<RadioConfig>();
     addService(cfg, "default");
 
     std::vector<std::shared_ptr<RadioModem>> modems;
     std::vector<std::shared_ptr<RadioData>> datas;
-    std::vector<std::shared_ptr<RadioVoice>> voices;
 
     for (int i = 0; i < gNumSlots; i++) {
         std::string slot = "slot" + std::to_string(i + 1);
@@ -715,18 +895,17 @@ int main() {
         gNetwork[i] = ndk::SharedRefBase::make<RadioNetwork>(i);
         auto data = ndk::SharedRefBase::make<RadioData>(i);
         gMessaging[i] = ndk::SharedRefBase::make<RadioMessaging>(i);
-        auto voice = ndk::SharedRefBase::make<RadioVoice>();
+        gVoice[i] = ndk::SharedRefBase::make<RadioVoice>(i);
 
         addService(mdm, slot);
         addService(gSim[i], slot);
         addService(gNetwork[i], slot);
         addService(data, slot);
         addService(gMessaging[i], slot);
-        addService(voice, slot);
+        addService(gVoice[i], slot);
 
         modems.push_back(mdm);
         datas.push_back(data);
-        voices.push_back(voice);
     }
 
     ABinderProcess_startThreadPool();
