@@ -403,11 +403,11 @@ struct nas_serving_system_resp { // 0x0024
 	bool plmn_valid;
 	struct nas_current_plmn plmn;  // 0x12
 	bool lac_valid;
-	uint16_t lac;  // 0x1d
+	uint16_t lac;  // 0x1c
 	bool cid_valid;
-	uint16_t cid;  // 0x1e
+	uint32_t cid;  // 0x1d
 	bool status_valid;
-	struct nas_service_status status;  // 0x22
+	struct nas_service_status status;  // 0x21
 };
 
 struct nas_serving_system_ind { // 0x0024
@@ -420,11 +420,11 @@ struct nas_serving_system_ind { // 0x0024
 	bool plmn_valid;
 	struct nas_current_plmn plmn;  // 0x12
 	bool lac_valid;
-	uint16_t lac;  // 0x1d
+	uint16_t lac;  // 0x1c
 	bool cid_valid;
-	uint16_t cid;  // 0x1e
+	uint32_t cid;  // 0x1d
 	bool status_valid;
-	struct nas_service_status status;  // 0x22
+	struct nas_service_status status;  // 0x21
 };
 
 struct nas_set_operating_mode_req { // 0x002e

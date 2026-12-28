@@ -774,6 +774,42 @@ int glue_get_signal(int slot, struct glue_signal *s)
 	return rc;
 }
 
+static bool is_printable_ascii(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+
+	if (!*p)
+		return false;
+	for (; *p; p++) {
+		if (*p < 0x20 || *p > 0x7e)
+			return false;
+	}
+	return true;
+}
+
+static void decode_gsm7(char *dst, int len, const uint8_t *src, size_t src_len)
+{
+	int max_chars = (int)(src_len * 8 / 7);
+	int i, n = 0;
+
+	for (i = 0; i < max_chars && n < len - 1; i++) {
+		size_t bit = (size_t)i * 7;
+		size_t bi = bit / 8;
+		unsigned int sh = bit % 8;
+		uint8_t v = (src[bi] >> sh) & 0x7f;
+
+		if (sh > 1 && bi + 1 < src_len)
+			v |= (src[bi + 1] << (8 - sh)) & 0x7f;
+		if (v == 0x0d || v == 0x00)
+			break;
+		if (v >= 0x20 && v <= 0x7e)
+			dst[n++] = (char)v;
+	}
+	while (n > 0 && dst[n - 1] == ' ')
+		n--;
+	dst[n] = '\0';
+}
+
 int glue_get_serving(int slot, struct glue_serving *s)
 {
 	struct nas_serving_system_resp *resp = NAS_SERVING_SYSTEM_RESP_NEW;
@@ -794,19 +830,24 @@ int glue_get_serving(int slot, struct glue_serving *s)
 		if (resp->plmn_valid) {
 			s->mcc = resp->plmn.mcc;
 			s->mnc = resp->plmn.mnc;
-			snprintf(s->description, sizeof(s->description), "%s",
-				 resp->plmn.description);
-			if (!s->description[0]) {
+			if (is_printable_ascii(resp->plmn.description)) {
+				snprintf(s->description, sizeof(s->description), "%s",
+					 resp->plmn.description);
+			} else {
 				char short_name[65];
 
 				glue_get_plmn_name(slot, s->mcc, s->mnc, s->description, short_name,
 						   sizeof(s->description));
+				if (!s->description[0] && resp->plmn.description[0])
+					decode_gsm7(s->description, sizeof(s->description),
+						    (const uint8_t *)resp->plmn.description,
+						    strlen(resp->plmn.description));
 			}
 		}
 		s->lac_valid = resp->lac_valid;
 		s->lac = resp->lac;
 		s->cid_valid = resp->cid_valid;
-		s->cid = resp->cid;
+		s->cid = (int)resp->cid;
 	}
 	free(resp);
 	return rc;
