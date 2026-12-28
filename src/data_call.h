@@ -37,6 +37,7 @@ struct data_request {
     bool ipv6;
 };
 
+void data_call_prepare(void);
 void data_call_init(struct data_call *call, int channel, int sub);
 int data_call_start(struct data_call *call, const struct data_request *req, int *end_reason);
 void data_call_stop(struct data_call *call);

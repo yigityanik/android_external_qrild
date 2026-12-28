@@ -7,6 +7,7 @@
 #include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -319,6 +320,84 @@ static int link_flags_set(const char *name, bool up)
     return rc;
 }
 
+static int link_disable_ipv6(const char *name)
+{
+    char path[80];
+    int fd;
+
+    snprintf(path, sizeof(path), "/proc/sys/net/ipv6/conf/%s/disable_ipv6", name);
+    fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    if (write(fd, "1", 1) < 0) {
+        int err = -errno;
+        close(fd);
+        return err;
+    }
+    close(fd);
+    return 0;
+}
+
+static int link_add_addr(const char *name, int af, const char *cidr)
+{
+    char b[256] __attribute__((aligned(8))) = {0};
+    struct nlmsghdr *h = (void *)b;
+    struct ifaddrmsg *a = NLMSG_DATA(h);
+    char ip[INET6_ADDRSTRLEN];
+    uint8_t raw[16];
+    const char *slash;
+    int prefix, rc;
+    unsigned int idx;
+
+    if (!cidr || !cidr[0])
+        return -EINVAL;
+    slash = strchr(cidr, '/');
+    if (slash) {
+        size_t n = (size_t)(slash - cidr);
+        if (n >= sizeof(ip))
+            return -EINVAL;
+        memcpy(ip, cidr, n);
+        ip[n] = '\0';
+        prefix = atoi(slash + 1);
+    } else {
+        snprintf(ip, sizeof(ip), "%s", cidr);
+        prefix = af == AF_INET ? 32 : 128;
+    }
+    if (inet_pton(af, ip, raw) != 1)
+        return -EINVAL;
+    idx = if_nametoindex(name);
+    if (!idx)
+        return -ENODEV;
+
+    h->nlmsg_len = NLMSG_LENGTH(sizeof(*a));
+    h->nlmsg_type = RTM_NEWADDR;
+    h->nlmsg_flags = NLM_F_CREATE | NLM_F_REPLACE;
+    a->ifa_family = (uint8_t)af;
+    a->ifa_prefixlen = (uint8_t)prefix;
+    a->ifa_index = idx;
+    nl_attr(h, af == AF_INET ? IFA_LOCAL : IFA_ADDRESS, raw, af == AF_INET ? 4 : 16);
+    rc = nl_talk(h);
+    if (rc)
+        LOG("add addr %s on %s failed: %d", cidr, name, rc);
+    return rc;
+}
+
+static void link_set_mtu(const char *name, int mtu)
+{
+    struct ifreq ifr = {0};
+    int fd;
+
+    if (mtu < 576 || mtu > 9000)
+        return;
+    fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
+    ifr.ifr_mtu = mtu;
+    ioctl(fd, SIOCSIFMTU, &ifr);
+    close(fd);
+}
+
 static int link_set(const struct data_call *call, bool up)
 {
     if (has_ipa()) {
@@ -331,14 +410,16 @@ static int link_set(const struct data_call *call, bool up)
                 LOG("rmnet_link_add %s failed: %d", call->ifname, rc);
                 return rc;
             }
-            return link_flags_set(call->ifname, true);
+            return 0;
         }
         link_flags_set(call->ifname, false);
         rmnet_link_del(call->ifname);
         return 0;
     }
-    return link_flags_set(call->ifname, up);
+    return up ? 0 : link_flags_set(call->ifname, false);
 }
+
+static pthread_mutex_t format_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void open_dpm_port(void)
 {
@@ -351,10 +432,12 @@ static void open_dpm_port(void)
 
     if (done || family_open(&dpm, QMI_DPM))
         return;
-    tx_pipe = read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/tx_endpoint_id",
-                             IPA_DEFAULT_TX_PIPE);
-    rx_pipe = read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/rx_endpoint_id",
-                             IPA_DEFAULT_RX_PIPE);
+    tx_pipe = read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/modem/tx_endpoint_id",
+                             read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/tx_endpoint_id",
+                                            IPA_DEFAULT_TX_PIPE));
+    rx_pipe = read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/modem/rx_endpoint_id",
+                             read_sysfs_u32("/sys/class/net/" IPA_BASE_LINK "/device/rx_endpoint_id",
+                                            IPA_DEFAULT_RX_PIPE));
     port[0] = 1;
     put32(port + 1, EP_TYPE_EMBEDDED);
     put32(port + 5, IPA_IFACE_ID);
@@ -376,12 +459,17 @@ static void set_data_format(bool ipa)
     struct msg req, resp;
     int rc;
 
-    if (done)
+    pthread_mutex_lock(&format_lock);
+    if (done) {
+        pthread_mutex_unlock(&format_lock);
         return;
+    }
     if (ipa)
         open_dpm_port();
-    if (family_open(&wda, QMI_WDA))
+    if (family_open(&wda, QMI_WDA)) {
+        pthread_mutex_unlock(&format_lock);
         return;
+    }
     msg_init(&req, WDA_SET_DATA_FORMAT);
     msg_add32(&req, 0x11, 2);
     if (ipa) {
@@ -401,6 +489,16 @@ static void set_data_format(bool ipa)
     LOG("set %s data format: %d", ipa ? "qmap/raw-ip" : "raw-ip", rc);
     done = !rc;
     family_close(&wda);
+    pthread_mutex_unlock(&format_lock);
+}
+
+void data_call_prepare(void)
+{
+    bool ipa = has_ipa();
+
+    set_data_format(ipa);
+    if (ipa)
+        link_flags_set(IPA_BASE_LINK, true);
 }
 
 static void format_addr(char *dst, size_t len, int af, const uint8_t *tlv, int prefix)
@@ -564,21 +662,53 @@ int data_call_start(struct data_call *call, const struct data_request *req, int 
 {
     bool ipa = has_ipa();
     int rc4 = -ENOENT, rc6 = -ENOENT;
+    int rc, mtu = 0;
 
     *end_reason = 0;
     snprintf(call->ifname, sizeof(call->ifname), "%s%d", ipa ? "rmnet_data" : "wwan",
              call->channel);
     set_data_format(ipa);
-    link_set(call, true);
+    if (ipa)
+        link_flags_set(IPA_BASE_LINK, true);
     if (req->ipv4)
         rc4 = family_start(&call->v4, call->channel, call->sub, ipa, req, false, end_reason);
     if (req->ipv6)
         rc6 = family_start(&call->v6, call->channel, call->sub, ipa, req, true, end_reason);
-    call->active = !rc4 || !rc6;
-    if (call->active)
-        return 0;
+    if (rc4 && rc6)
+        return req->ipv6 ? rc6 : rc4;
+
+    rc = link_set(call, true);
+    if (rc)
+        goto fail;
+    if (!rc4 && rc6)
+        link_disable_ipv6(call->ifname);
+    if (!rc4) {
+        rc = link_add_addr(call->ifname, AF_INET, call->v4.address);
+        if (rc)
+            goto fail;
+        mtu = call->v4.mtu;
+    }
+    if (!rc6) {
+        rc = link_add_addr(call->ifname, AF_INET6, call->v6.address);
+        if (rc)
+            goto fail;
+        if (!mtu || (call->v6.mtu && call->v6.mtu < mtu))
+            mtu = call->v6.mtu;
+    }
+    link_set_mtu(call->ifname, mtu);
+    rc = link_flags_set(call->ifname, true);
+    if (rc)
+        goto fail;
+
+    call->active = true;
+    return 0;
+
+fail:
+    family_stop(&call->v4);
+    family_stop(&call->v6);
     link_set(call, false);
-    return req->ipv6 ? rc6 : rc4;
+    call->active = false;
+    return rc;
 }
 
 void data_call_stop(struct data_call *call)
